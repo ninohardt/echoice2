@@ -1,5 +1,6 @@
 #include "RcppArmadillo.h"
 #include "myomp.h"
+#include "echoice2_fast.h"
 
 using namespace arma;
 using namespace Rcpp;
@@ -154,86 +155,25 @@ int rmuno2(vec const& probs){
  }
 
 
-//upper lvl
-void ULwishart(double nu, 
-               mat const& V,
-               mat& SIGMA,
-               mat& CI){
-  
-  int m = V.n_rows;
-  mat T = zeros(m,m);
-  
-  for(int i = 0; i < m; i++) {
-    T(i,i) = sqrt(rchisq(1,nu-i)[0]); 
-  }
-  
-  for(int j = 0; j < m; j++) {  
-    for(int i = j+1; i < m; i++) {    
-      T(i,j) = rnorm(1)[0]; 
-    }}
-  
-  //output
-  CI    = solve(trimatu(trans(T)*chol(V)),eye(m,m)); 
-  SIGMA = CI * trans(CI);
-}
-
-
-void ULreg(mat const& Y, 
-           mat const& X, 
-           mat const& Bbar, 
-           mat const& A, 
-           double nu, 
-           mat const& V,
-           mat& MU,
-           mat& SIGMA,
-           mat& L){
-  
-  int n = Y.n_rows;
-  int m = Y.n_cols;
-  int k = X.n_cols;
-  mat CI(m,m);
-  
-  //first draw Sigma
-  mat RA = chol(A);
-  mat W = join_cols(X, RA);
-  mat Z = join_cols(Y, RA*Bbar);
-  mat IR = solve(trimatu(chol(trans(W)*W)), eye(k,k)); 
-  mat Btilde = (IR*trans(IR)) * (trans(W)*Z);
-  mat E = Z-W*Btilde;
-  mat S = trans(E)*E;
-  
-  // compute the inverse of V+S
-  mat ucholinv  = solve(trimatu(chol(V+S)), eye(m,m));
-  mat VSinv     = ucholinv*trans(ucholinv);
-  
-  ULwishart(nu+n, VSinv,
-            SIGMA, CI);
-  
-  //output
-  MU = Btilde + IR*randn(k,m)*trans(CI);
-  L  = chol(SIGMA);
-}
-
-
-//Normal-Normal (univariate)
+//Normal-Normal (univariate, conjugate Normal-Inverse-Gamma)
 void ULnormnorm(double& prior_mean, double& prior_sd,
-                vec x, 
+                vec const& x, 
                 double mu_0, double nu, double alph, double bet){
   
   int n = x.n_elem;
-  double xbar=mean(x);
+  double xbar = mean(x);
+  double ss = arma::accu(arma::square(x - xbar));
+  double scale = bet + 0.5 * ss + (n * nu / (nu + n)) * 0.5 * (xbar - mu_0) * (xbar - mu_0);
   
-  prior_mean=(nu*mu_0+n*xbar)/(nu+n)  +  randn(1)[0]/sqrt(nu+n);
-  
-  prior_sd= sqrt(1/randg(distr_param(alph+n/2,
-                                     1/(bet+0.5*(sum(pow(x-xbar,2)))+n*nu/(nu+n)*0.5*pow(xbar-mu_0,2) )  )));
+  prior_sd = std::sqrt(1.0 / R::rgamma(alph + 0.5 * n, 1.0 / scale));
+  prior_mean = (nu * mu_0 + n * xbar) / (nu + n) + prior_sd * R::rnorm(0.0, 1.0) / std::sqrt(nu + n);
 }
 
 
 
 //auto-tuner to achieve target rejection rate window
 //this is a rather basic auto-tuner
-void mh_tuner(vec tunes, vec rrs){
+void mh_tuner(vec& tunes, vec const& rrs){
   int n = rrs.size();
   for(int ii=0; ii<n; ii++){
     //tuning
@@ -264,16 +204,16 @@ mat tcrprod(arma::mat const& m1){
 }
 
 
-//normal density
+//normal density (L is upper triangular Cholesky factor: L' * L = SIGMA)
 // [[Rcpp::export]]
 double lndMvnc(arma::vec const& x, 
                arma::vec const& mu, 
                arma::mat const& L){
   
-  arma::mat rooti = arma::trans(arma::inv(trimatu(L)));
-  vec z = vectorise(trans(rooti)*(x-mu));
+  arma::mat rooti = arma::inv(trimatu(L));
+  vec z = trans(rooti) * (x - mu);
   
-  return((-(x.size()/2.0)*log2pi -.5*(trans(z)*z) + sum(log(diagvec(rooti))))[0]);
+  return -(x.n_elem / 2.0) * log2pi - 0.5 * arma::dot(z, z) + arma::accu(arma::log(rooti.diag()));
 }
 
 
@@ -359,20 +299,13 @@ vec ddLL(mat const&Theta,
          ivec const& lto,
          int p, int N, int cores=1){
   
-
+  ec_fast::RespDataset ds;
+  ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N);
   vec ll_olds(N);
-
-#pragma omp parallel for schedule(static) num_threads(cores)
+#pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
   for(int n=0; n<N; n++){
-    ll_olds(n)= 
-      ddl(Theta.col(n),
-          nalts(span(lfr(n),lto(n))),
-          XX(span(xfr(n),xto(n))), 
-          PP(span(xfr(n),xto(n))), 
-          AA(span(xfr(n),xto(n)),span::all), 
-          ntasks(n), p);
+    ll_olds(n) = ec_fast::ddl_fast(Theta.colptr(n), ds.resp[n], p);
   }
-  
   return(ll_olds);
 }
 
@@ -391,24 +324,18 @@ vec ddLL(mat const&Theta,
            ivec const& lto,
            int p, int N, int cores=1){
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N);
    int R = THETAS.n_slices;
-   mat ll_olds(N,R+1);
+   mat ll_olds(N, R);
    
    for(int r=0; r<R; r++){
      Rcpp::checkUserInterrupt();
-     ll_olds.col(r)= 
-       ddLL(THETAS.slice(r),
-            XX, 
-            PP,
-            AA,
-            nalts,
-            ntasks,  
-            xfr,  
-            xto,  
-            lfr,  
-            lto,
-            p,
-            N, cores);
+     mat const& Th = THETAS.slice(r);
+#pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
+     for(int n=0; n<N; n++){
+       ll_olds(n, r) = ec_fast::ddl_fast(Th.colptr(n), ds.resp[n], p);
+     }
    }
    
    return(ll_olds);
@@ -420,61 +347,6 @@ vec ddLL(mat const&Theta,
 //generate one draw 
 
 //i-level draws RWMH
-void draw_dd_RWMH( arma::vec& ll_olds,    // vector of current log-likelihoods
-                   arma::vec& lp_olds,       // vectors of lp's, just for tracking 
-                   arma::mat& theta_temp,    // container of current betas for all i
-                   vec const& XX,             // data
-                   vec const& PP,
-                   mat const& AA,
-                   uvec const& nalts,
-                   ivec const& ntasks,  
-                   ivec const& xfr,ivec const& xto,  
-                   ivec const& lfr,ivec const& lto,
-                   int p, int N, 
-                   arma::vec const& mu,  // upper level mean
-                   arma::mat const& L,   // upper level chol(sigma)
-                   arma::vec& stay,      // rejection tracker, used for tuning
-                   arma::vec& tunes,     // i-level tuning parameters
-                   int cores=1){ 
-  
-
-#pragma omp parallel for schedule(static) num_threads(cores)
-  for(int n=0; n<N; n++){
-    
-    //local variables (thread-safe)
-    double llnew;
-    double lpnew;
-    vec theta_cand = theta_temp.col(n);
-    
-    //lp old draw (with updated mu,L)
-    lp_olds(n) = lndMvnc(theta_temp.col(n), mu, L);
-    
-    //candidate
-    theta_cand+= tunes(n)*(trans(L) * arma::randn(p));
-    
-    //eval
-    llnew = ddl(theta_cand,
-                nalts(span(lfr(n),lto(n))),
-                XX(span(xfr(n),xto(n))), 
-                PP(span(xfr(n),xto(n))), 
-                AA(span(xfr(n),xto(n)),span::all), 
-                ntasks(n), p );
-    
-    lpnew = lndMvnc(theta_cand, mu, L);
-    
-    //A-R
-    double ldiff = llnew + lpnew - ll_olds(n) - lp_olds(n);
-    
-    if(ldiff > log(randu(1)[0])){
-      theta_temp.col(n)= theta_cand;
-      ll_olds(n)       = llnew;
-      lp_olds(n)       = lpnew;
-    }else{
-      stay(n)+=1;
-    }
-    
-  }
-}
 
 
 // entire loop
@@ -496,13 +368,13 @@ void draw_dd_RWMH( arma::vec& ll_olds,    // vector of current log-likelihoods
                      int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
                      int progressinterval=100, int cores=1){ //report interval
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N);
+   auto rngs = ec_fast::make_indexed_rngs(N);
+   
    //initialize i-parameters
    arma::mat theta_temp(p,N); // container of current betas for all i
    theta_temp.fill(0);
-   
-   //no covariates (Z) for now
-   mat Z(N,1);
-   Z.fill(1);
    
    // dimensions ..................
    int Rk=R/keep;
@@ -513,6 +385,10 @@ void draw_dd_RWMH( arma::vec& ll_olds,    // vector of current log-likelihoods
    mat MU      = Bbar;
    mat SIGMA   = eye(p,p);  
    mat Lprior  = trimatu(chol(SIGMA));
+   ec_fast::MVNPriorCache prior_cache;
+   prior_cache.update(vectorise(MU), Lprior);
+   ec_fast::ULWork ul_work;
+   ul_work.init(p, N, Bbar);
    
    // tuning ..................
    arma::vec stay(N);
@@ -520,31 +396,17 @@ void draw_dd_RWMH( arma::vec& ll_olds,    // vector of current log-likelihoods
    stay.fill(0);
    stay_total.fill(0);
    
-   int tunecounter = 1;
+   int tunecounter = 0;
    vec tunes = ones<vec>(N)*steptunestart;
    double currentRR=0;
-   vec currentRRs(N);
    
    // initial log likelihood ..................
    vec ll_olds(N);
-   for(int n=0; n<N; n++){
-     
-     ll_olds(n)= 
-       ddl(theta_temp.col(n),
-           nalts(span(lfr(n),lto(n))),
-           XX(span(xfr(n),xto(n))), 
-           PP(span(xfr(n),xto(n))), 
-           AA(span(xfr(n),xto(n)),span::all), 
-           ntasks(n), p );
-   }
-   // REprintf("Initial LL:");
-   // Rcout << sum(ll_olds);
-   // REprintf("\n");
-   
-   
    vec lp_olds(N);
+   std::vector<double> work(p);
    for(int n=0; n<N; n++){
-     lp_olds(n)=lndMvnc(theta_temp.col(n),vectorise(MU),Lprior);
+     ll_olds(n) = ec_fast::ddl_fast(theta_temp.colptr(n), ds.resp[n], p);
+     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
    }
    
    // draw storage ..................
@@ -555,7 +417,6 @@ void draw_dd_RWMH( arma::vec& ll_olds,    // vector of current log-likelihoods
    vec  logpost = zeros<vec>(Rk);
    mat  MUDraw(Rk,p*m);  
    arma::vec rrate(Rk);
-   mat RRs(N,Rk);
    
    // loop ..................    
    startMcmcTimer();
@@ -564,29 +425,15 @@ void draw_dd_RWMH( arma::vec& ll_olds,    // vector of current log-likelihoods
      Rcpp::checkUserInterrupt();
      
      // upper level *********
-     ULreg(trans(theta_temp), 
-           Z,                // upper level covariates if used
-           Bbar,  A, nu, V,  // prior
-           MU,               // outputs (MU, SIGMA, Lprior=chol(SIGMA))
-           SIGMA,
-           Lprior); 
+     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
+     prior_cache.update(vectorise(MU), Lprior);
      
      // n loop  *********
-     draw_dd_RWMH(ll_olds,            // ll for current betas
-                  lp_olds,
-                  theta_temp,          // container of current betas for all i
-                  XX,
-                  PP,
-                  AA,
-                  nalts,
-                  ntasks,
-                  xfr,xto,lfr,lto,
-                  p,N,
-                  vectorise(MU),      // Mean Prior
-                  Lprior,             // VarCov Prior (chol)
-                  stay,               // tracking rejections
-                  tunes,              // i-level tuning parameters
-                  cores);       
+     ec_fast::rwmh_step_fast<false>(
+       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
+       [p](int /*n*/, double const* th, ec_fast::RespData const& d) {
+         return ec_fast::ddl_fast(th, d, p);
+       });
      
      // tuning stuff ..................
      tunecounter+=1; // update counter within tune interval
@@ -597,12 +444,12 @@ void draw_dd_RWMH( arma::vec& ll_olds,    // vector of current log-likelihoods
        //just for progress output
        currentRR=mean(stay/tunecounter); 
        //tune within tune range
-       if( (ir>=tunestart) & (ir<(tunestart+tunelength))){
+       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
          mh_tuner(tunes,stay/tunecounter);
        }
        
        //reset
-       tunecounter=1;
+       tunecounter=0;
        stay_total+=stay;
        stay.fill(0);
      }
@@ -646,17 +493,16 @@ void draw_dd_RWMH( arma::vec& ll_olds,    // vector of current log-likelihoods
 // Discrete Demand with conjunctive screening rules
 ///////////////////////////////////////////////
 
-//update screening prior
+//update screening prior (sequential: R's RNG is not thread-safe and K is small)
 void drawdelta(vec& delta, 
                imat const& tauis, 
                int K, int N, 
-               int cores, 
+               int /*cores*/, 
                double a0=1, double b0=1){
 
-#pragma omp parallel for schedule(static) num_threads(cores)
   for(int kk=0; kk<K; kk++){
-    double tsum=sum(tauis.row(kk));
-    delta(kk)=Rf_rbeta(tsum+a0, N-tsum+b0);
+    double tsum = static_cast<double>(arma::accu(tauis.row(kk)));
+    delta(kk) = R::rbeta(tsum + a0, N - tsum + b0);
   }
 }
 
@@ -720,142 +566,10 @@ void drawdelta(vec& delta,
 
 
 //update 'betas' of DD model with conjunctive screening
-void draw_ddsr_RWMH( arma::vec& ll_olds,       // vector of current log-likelihoods
-                     arma::vec& lp_olds,       // vectors of lp's, just for tracking 
-                     arma::mat& theta_temp,    // container of current betas for all i
-                     arma::imat const& tauis, 
-                     arma::imat const& tauconsts,
-                     vec const& XX,            // data
-                     vec const& PP,
-                     mat const& AA,
-                     mat const& AAf,
-                     uvec const& nalts,
-                     ivec const& ntasks,  
-                     ivec const& xfr,ivec const& xto,  
-                     ivec const& lfr,ivec const& lto,
-                     int p, int N, 
-                     arma::vec const& mu,  // upper level mean
-                     arma::mat const& L,   // upper level chol(sigma)
-                     arma::vec& stay,      // rejection tracker, used for tuning
-                     arma::vec& tunes,     // i-level tuning parameters
-                     int cores=1){ 
-  
-
-#pragma omp parallel for schedule(static) num_threads(cores)
-  for(int n=0; n<N; n++){
-    
-    //local variables (thread-safe)
-    double llnew;
-    double lpnew;
-    vec theta_cand = theta_temp.col(n);
-    
-    //lp old draw (with updated mu,L)
-    lp_olds(n) = lndMvnc(theta_temp.col(n), mu, L);
-    
-    //candidate
-    theta_cand+= tunes(n)*(trans(L) * arma::randn(p));
-    
-    //eval
-    llnew = ddlsr(theta_cand,
-                  tauis.col(n),
-                  nalts(span(lfr(n),lto(n))),
-                  XX(span(xfr(n),xto(n))), 
-                  PP(span(xfr(n),xto(n))), 
-                  AA(span(xfr(n),xto(n)),span::all), 
-                  AAf(span(xfr(n),xto(n)),span::all), 
-                  ntasks(n), p );
-    
-    lpnew = lndMvnc(theta_cand, mu, L);
-    
-    //A-R
-    double ldiff = llnew + lpnew - ll_olds(n) - lp_olds(n);
-    
-    if(ldiff > log(randu(1)[0])){
-      theta_temp.col(n)= theta_cand;
-      ll_olds(n)       = llnew;
-      lp_olds(n)       = lpnew;
-    }else{
-      stay(n)+=1;
-    }
-    
-  }
-}
 
 
 
 //update screening for all individuals
-void draw_dd_tau(  arma::vec& ll_olds,
-                   imat& tauis,
-                   arma::mat const& theta_temp,
-                   imat const& tauconst,
-                   mat const& delta,
-                   vec const& XX, 
-                   vec const& PP,
-                   mat const& AA,
-                   mat const& AAf,
-                   uvec const& nalts,
-                   ivec const& ntasks,  
-                   ivec const& xfr,  
-                   ivec const& xto,  
-                   ivec const& lfr,  
-                   ivec const& lto,
-                   int p, int N, int cores){
-  
-  int K=tauconst.n_rows;
-  
-#pragma omp parallel for schedule(static) num_threads(cores)
-  for(int n=0; n<N; n++){
-    double ll0;
-    double ll1;
-    for(int kk=0; kk<K; kk++){
-      
-      if(tauconst(kk,n)==1){
-        
-        if(tauis(kk,n)==1){
-          
-          ll1=ll_olds(n);
-          
-          ivec tauk0=tauis.col(n);
-          tauk0(kk)=0;
-          ll0 = ddlsr( theta_temp.col(n),
-                       tauk0,
-                       nalts(span(lfr(n),lto(n))),
-                       XX(span(xfr(n),xto(n))), 
-                       PP(span(xfr(n),xto(n))), 
-                       AA(span(xfr(n),xto(n)),span::all), 
-                       AAf(span(xfr(n),xto(n)),span::all), 
-                       ntasks(n), p );
-          
-        }else{
-          ll0=ll_olds(n);
-          
-          ivec tauk1=tauis.col(n);
-          tauk1(kk)=1;
-          ll1 = ddlsr( theta_temp.col(n),
-                       tauk1,
-                       nalts(span(lfr(n),lto(n))),
-                       XX(span(xfr(n),xto(n))), 
-                       PP(span(xfr(n),xto(n))), 
-                       AA(span(xfr(n),xto(n)),span::all), 
-                       AAf(span(xfr(n),xto(n)),span::all), 
-                       ntasks(n), p );
-        }
-        
-        double probsc = (exp(ll1) * (delta(kk))) / 
-          (exp(ll1) * (delta(kk)) + exp(ll0)*(1-delta(kk)  )); 
-        
-        tauis(kk,n)= Rf_rbinom( 1, probsc );
-        
-        if(tauis(kk,n)==1){
-          ll_olds(n)=ll1;
-        }else{
-          ll_olds(n)=ll0;
-        }      
-        
-      }
-    }//k=loop
-  }//nloop
-}
 
 
 
@@ -880,13 +594,13 @@ void draw_dd_tau(  arma::vec& ll_olds,
                        int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
                        int progressinterval=100, int cores=1){ //report interval
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, nullptr, &AAf, false);
+   auto rngs = ec_fast::make_indexed_rngs(N);
+   
    //initialize i-parameters
    arma::mat theta_temp(p,N); // container of current betas for all i
    theta_temp.fill(0);
-   
-   //no covariates (Z) for now
-   mat Z(N,1);
-   Z.fill(1);
    
    // dimensions ..................
    int Rk=R/keep;
@@ -898,6 +612,10 @@ void draw_dd_tau(  arma::vec& ll_olds,
    mat MU      = Bbar;
    mat SIGMA   = eye(p,p);  
    mat Lprior  = trimatu(chol(SIGMA));
+   ec_fast::MVNPriorCache prior_cache;
+   prior_cache.update(vectorise(MU), Lprior);
+   ec_fast::ULWork ul_work;
+   ul_work.init(p, N, Bbar);
    imat tauis   = tauconst;
    vec delta(K); delta.fill(0.5);
    
@@ -907,28 +625,17 @@ void draw_dd_tau(  arma::vec& ll_olds,
    stay.fill(0);
    stay_total.fill(0);
    
-   int tunecounter = 1;
+   int tunecounter = 0;
    vec tunes = ones<vec>(N)*steptunestart;
    double currentRR=0;
-   vec currentRRs(N);
    
    // initial log likelihood ..................
    vec ll_olds(N);
-   for(int n=0; n<N; n++){
-     ll_olds(n)= 
-       ddlsr(theta_temp.col(n),
-             tauis.col(n),
-             nalts(span(lfr(n),lto(n))),
-             XX(span(xfr(n),xto(n))), 
-             PP(span(xfr(n),xto(n))), 
-             AA(span(xfr(n),xto(n)),span::all), 
-             AAf(span(xfr(n),xto(n)),span::all), 
-             ntasks(n), p );
-   }
-   
    vec lp_olds(N);
+   std::vector<double> work(p);
    for(int n=0; n<N; n++){
-     lp_olds(n)=lndMvnc(theta_temp.col(n),vectorise(MU),Lprior);
+     ll_olds(n) = ec_fast::ddlsr_fast(theta_temp.colptr(n), tauis.colptr(n), ds.resp[n], p);
+     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
    }
    
    // draw storage ..................
@@ -942,7 +649,6 @@ void draw_dd_tau(  arma::vec& ll_olds,
    mat  deltaDraw(Rk,K);  
    
    arma::vec rrate(Rk);
-   mat RRs(N,Rk);
    
 
    // loop ..................    
@@ -952,68 +658,24 @@ void draw_dd_tau(  arma::vec& ll_olds,
      Rcpp::checkUserInterrupt();
      
      // upper level *********
-     ULreg(trans(theta_temp), 
-           Z,                // upper level covariates if used
-           Bbar,  A, nu, V,  // prior
-           MU,               // outputs (MU, SIGMA, Lprior=chol(SIGMA))
-           SIGMA,
-           Lprior); 
+     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
+     prior_cache.update(vectorise(MU), Lprior);
      
      // n loop  *********
      //theta
-     draw_ddsr_RWMH(ll_olds,            // ll for current betas
-                    lp_olds,
-                    theta_temp,          // container of current betas for all i
-                    tauis,
-                    tauconst,
-                    XX,
-                    PP,
-                    AA,
-                    AAf,
-                    nalts,
-                    ntasks,
-                    xfr,xto,lfr,lto,
-                    p,N,
-                    vectorise(MU),      // Mean Prior
-                    Lprior,             // VarCov Prior (chol)
-                    stay,               // tracking rejections
-                    tunes,              // i-level tuning parameters
-                    cores);       
+     ec_fast::rwmh_step_fast<false>(
+       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
+       [&tauis, p](int n, double const* th, ec_fast::RespData const& d) {
+         return ec_fast::ddlsr_fast(th, tauis.colptr(n), d, p);
+       });
      
      if(ir>1000){
        //tau
-       draw_dd_tau(ll_olds,
-                   tauis,
-                   theta_temp,
-                   tauconst,
-                   delta,
-                   XX, 
-                   PP,
-                   AA,
-                   AAf,
-                   nalts,
-                   ntasks,  
-                   xfr, xto, lfr,lto,
-                   p, N, 
-                   cores);
+       ec_fast::draw_dd_tau_fast<false>(
+         ll_olds, tauis, theta_temp, nullptr, tauconst, delta, ds, rngs, p, N, cores);
        
        // delta_tau
        drawdelta(delta, tauis, K, N, cores);
-       
-       //update LL
-       // #pragma omp parallel for schedule(static)
-       //       for(int n=0; n<N; n++){
-       //         ll_olds(n)= 
-       //           ddlsr(theta_temp.col(n),
-       //                 tauis.col(n),
-       //                 nalts(span(lfr(n),lto(n))),
-       //                 XX(span(xfr(n),xto(n))), 
-       //                 PP(span(xfr(n),xto(n))), 
-       //                 AA(span(xfr(n),xto(n)),span::all), 
-       //                 AAf(span(xfr(n),xto(n)),span::all), 
-       //                 ntasks(n), p );
-       //       }
-       
      }
      
      // tuning stuff ..................
@@ -1025,12 +687,12 @@ void draw_dd_tau(  arma::vec& ll_olds,
        //just for progress output
        currentRR=mean(stay/tunecounter); 
        //tune within tune range
-       if( (ir>=tunestart) & (ir<(tunestart+tunelength))){
+       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
          mh_tuner(tunes,stay/tunecounter);
        }
        
        //reset
-       tunecounter=1;
+       tunecounter=0;
        stay_total+=stay;
        stay.fill(0);
      }
@@ -1127,26 +789,19 @@ vec ddsrLL(mat const& Theta,
              ivec const& lto,
              int p, int N, int cores=1){
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, nullptr, &AAf, false);
    int R = THETAS.n_slices;
-   mat ll_olds(N,R+1);
+   mat ll_olds(N, R);
    
    for(int r=0; r<R; r++){
      Rcpp::checkUserInterrupt();
-     ll_olds.col(r)= 
-       ddsrLL(THETAS.slice(r),
-              TAUIS.slice(r),
-              XX, 
-              PP,
-              AA,
-              AAf,
-              nalts,
-              ntasks,  
-              xfr,  
-              xto,  
-              lfr,  
-              lto,
-              p,
-              N, cores);
+     mat const& Th = THETAS.slice(r);
+     imat const& Ta = TAUIS.slice(r);
+#pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
+     for(int n=0; n<N; n++){
+       ll_olds(n, r) = ec_fast::ddlsr_fast(Th.colptr(n), Ta.colptr(n), ds.resp[n], p);
+     }
    }
    
    return(ll_olds);
@@ -1273,27 +928,20 @@ vec ddsrLL(mat const& Theta,
              ivec const& lto,
              int p, int N, int cores=1){
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, nullptr, &AAf, false);
    int R = THETAS.n_slices;
-   mat ll_olds(N,R+1);
+   mat ll_olds(N, R);
    
    for(int r=0; r<R; r++){
      Rcpp::checkUserInterrupt();
-     ll_olds.col(r)= 
-       ddsrprLL(THETAS.slice(r),
-              TAUIS.slice(r),
-              TAU_PR.col(r),
-              XX, 
-              PP,
-              AA,
-              AAf,
-              nalts,
-              ntasks,  
-              xfr,  
-              xto,  
-              lfr,  
-              lto,
-              p,
-              N, cores);
+     mat const& Th = THETAS.slice(r);
+     imat const& Ta = TAUIS.slice(r);
+     double const* tp = TAU_PR.colptr(r);
+#pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
+     for(int n=0; n<N; n++){
+       ll_olds(n, r) = ec_fast::ddlsrpr_fast(Th.colptr(n), Ta.colptr(n), tp[n], ds.resp[n], p);
+     }
    }
    
    return(ll_olds);
@@ -1301,219 +949,12 @@ vec ddsrLL(mat const& Theta,
  
 
 
-void draw_ddsrpr_RWMH( arma::vec& ll_olds,       // vector of current log-likelihoods
-                       arma::vec& lp_olds,       // vectors of lp's, just for tracking 
-                       arma::mat& theta_temp,    // container of current betas for all i
-                       arma::imat const& tauis, 
-                       vec const& tau_prs,
-                       arma::mat const& tauconsts,
-                       vec const& XX,            // data
-                       vec const& PP,
-                       mat const& AA,
-                       mat const& AAf,
-                       uvec const& nalts,
-                       ivec const& ntasks,  
-                       ivec const& xfr,ivec const& xto,  
-                       ivec const& lfr,ivec const& lto,
-                       int p, int N, 
-                       arma::vec const& mu,  // upper level mean
-                       arma::mat const& L,   // upper level chol(sigma)
-                       arma::vec& stay,      // rejection tracker, used for tuning
-                       arma::vec& tunes,     // i-level tuning parameters
-                       int cores=1){ 
-  
-
-#pragma omp parallel for schedule(static) num_threads(cores)
-  for(int n=0; n<N; n++){
-    
-    //local variables (thread-safe)
-    double llnew;
-    double lpnew;
-    vec theta_cand = theta_temp.col(n);
-    
-    //lp old draw (with updated mu,L)
-    lp_olds(n) = lndMvnc(theta_temp.col(n), mu, L);
-    
-    //candidate
-    theta_cand+= tunes(n)*(trans(L) * arma::randn(p));
-    
-    //eval
-    llnew = ddlsrpr(theta_cand,
-                    tauis.col(n),
-                    tau_prs(n),
-                    nalts(span(lfr(n),lto(n))),
-                    XX(span(xfr(n),xto(n))), 
-                    PP(span(xfr(n),xto(n))), 
-                    AA(span(xfr(n),xto(n)),span::all), 
-                    AAf(span(xfr(n),xto(n)),span::all), 
-                    ntasks(n), p );
-    
-    lpnew = lndMvnc(theta_cand, mu, L);
-    
-    //A-R
-    double ldiff = llnew + lpnew - ll_olds(n) - lp_olds(n);
-    
-    if(ldiff > log(randu(1)[0])){
-      theta_temp.col(n)= theta_cand;
-      ll_olds(n)       = llnew;
-      lp_olds(n)       = lpnew;
-    }else{
-      stay(n)+=1;
-    }
-    
-  }
-}
 
 
 
 
-void draw_dd_tauipr(arma::vec& ll_olds,
-                    imat& tauis,
-                    arma::mat const& theta_temp,
-                    vec const& tau_prs,
-                    imat const& tauconst,
-                    mat const& delta,
-                    vec const& XX, 
-                    vec const& PP,
-                    mat const& AA,
-                    mat const& AAf,
-                    uvec const& nalts,
-                    ivec const& ntasks,  
-                    ivec const& xfr,  
-                    ivec const& xto,  
-                    ivec const& lfr,  
-                    ivec const& lto,
-                    int p, int N, int cores){
-  
-  int K=tauconst.n_rows;
-  
-
-#pragma omp parallel for schedule(static) num_threads(cores)
-  for(int n=0; n<N; n++){
-    double ll0;
-    double ll1;
-    
-    for(int kk=0; kk<K; kk++){
-      
-      if(tauconst(kk,n)==1){
-        
-        if(tauis(kk,n)==1){
-          
-          
-          ll1=ll_olds(n);
-          
-          ivec tauk0=tauis.col(n);
-          tauk0(kk)=0;
-          ll0 = ddlsrpr( theta_temp.col(n),
-                         tauk0,
-                         tau_prs(n),
-                         nalts(span(lfr(n),lto(n))),
-                         XX(span(xfr(n),xto(n))), 
-                         PP(span(xfr(n),xto(n))), 
-                         AA(span(xfr(n),xto(n)),span::all), 
-                         AAf(span(xfr(n),xto(n)),span::all), 
-                         ntasks(n), p );
-          
-        }else{
-          ll0=ll_olds(n);
-          
-          ivec tauk1=tauis.col(n);
-          tauk1(kk)=1;
-          ll1 = ddlsrpr( theta_temp.col(n),
-                         tauk1,
-                         tau_prs(n),
-                         nalts(span(lfr(n),lto(n))),
-                         XX(span(xfr(n),xto(n))), 
-                         PP(span(xfr(n),xto(n))), 
-                         AA(span(xfr(n),xto(n)),span::all), 
-                         AAf(span(xfr(n),xto(n)),span::all), 
-                         ntasks(n), p );
-        }
-        
-        double probsc = (exp(ll1) * (delta(kk))) / 
-          (exp(ll1) * (delta(kk)) + exp(ll0)*(1-delta(kk)  )); 
-        
-        tauis(kk,n)= Rf_rbinom( 1, probsc );
-        
-        if(tauis(kk,n)==1){
-          ll_olds(n)=ll1;
-        }else{
-          ll_olds(n)=ll0;
-        }
-        
-      }
-    }//k=loop
-  }//nloop
-}
 
 
-void draw_dd_taupr( vec& ll_olds,
-                    imat const& tauis,
-                    arma::mat const& theta_temp,
-                    vec& tau_prs,
-                    vec const& maxpaids,
-                    double const& pr_mean,
-                    double const& pr_sd,
-                    vec& stay,
-                    vec const& pricetune,
-                    imat const& tauconst,
-                    vec const& XX, 
-                    vec const& PP,
-                    mat const& AA,
-                    mat const& AAf,
-                    uvec const& nalts,
-                    ivec const& ntasks,  
-                    ivec const& xfr,  
-                    ivec const& xto,  
-                    ivec const& lfr,  
-                    ivec const& lto,
-                    int p, int N, int cores){
-  
-  //int K=tauconst.n_rows;
-  
-
-#pragma omp parallel for schedule(static) num_threads(cores)
-  for(int n=0; n<N; n++){
-    
-    
-    //candidate
-    double tau_pr_cand = tau_prs(n) + pricetune(n)*randn(1)[0];
-    
-    //check
-    if(tau_pr_cand>log(maxpaids(n))){
-      
-      
-      double llnew = ddlsrpr(theta_temp.col(n),
-                             tauis.col(n),
-                             tau_pr_cand,
-                             nalts(span(lfr(n),lto(n))),
-                             XX(span(xfr(n),xto(n))), 
-                             PP(span(xfr(n),xto(n))), 
-                             AA(span(xfr(n),xto(n)),span::all), 
-                             AAf(span(xfr(n),xto(n)),span::all),
-                             ntasks(n), p);
-      
-      //A-R
-      double ldiff = 
-        llnew      + log_normpdf(tau_pr_cand, pr_mean, pr_sd ) - 
-        ll_olds(n) - log_normpdf(tau_prs(n) , pr_mean, pr_sd );
-      
-      
-      if(ldiff > log(randu(1)[0])){
-        tau_prs(n)  = tau_pr_cand;
-        ll_olds(n)  = llnew;
-      }else{
-        stay(n)+=1;
-      }
-    }else{
-      stay(n)+=1;
-    }
-    
-    
-    
-    
-  }//nloop
-}
 
 
 
@@ -1535,20 +976,14 @@ void draw_dd_taupr( vec& ll_olds,
                          int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
                          int progressinterval=100, int cores=1){ //report interval
 
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, nullptr, &AAf, false);
+   auto rngs = ec_fast::make_indexed_rngs(N);
    
    //initialize i-parameters
    arma::mat theta_temp(p,N); // container of current betas for all i
    theta_temp.fill(0);
 
-   vec maxpaids(N);
-   for(int n=0; n<N; n++){
-     maxpaids(n) = max(sign(XX(span(xfr(n),xto(n))))%PP(span(xfr(n),xto(n))));
-   }
-
-   //no covariates (Z) for now
-   mat Z(N,1);
-   Z.fill(1);
-   
    // dimensions ..................
    int Rk=R/keep;
    int mkeep;
@@ -1559,9 +994,16 @@ void draw_dd_taupr( vec& ll_olds,
    mat MU      = Bbar;
    mat SIGMA   = eye(p,p);  
    mat Lprior  = trimatu(chol(SIGMA));
+   ec_fast::MVNPriorCache prior_cache;
+   prior_cache.update(vectorise(MU), Lprior);
+   ec_fast::ULWork ul_work;
+   ul_work.init(p, N, Bbar);
    imat tauis   = tauconst;
    vec delta(K); delta.fill(0.5);
-   vec tau_prs = maxpaids*1.1;
+   vec tau_prs(N);
+   for(int n=0; n<N; n++){
+     tau_prs(n) = (ds.resp[n].maxpaid > 0.0) ? (ds.resp[n].log_maxpaid + 0.1) : 0.0;
+   }
    double pr_mean = mean(tau_prs);
    double pr_sd = 1;
 
@@ -1577,30 +1019,17 @@ void draw_dd_taupr( vec& ll_olds,
    pricetunes.fill(.1);
    
 
-   int tunecounter = 1;
+   int tunecounter = 0;
    vec tunes = ones<vec>(N)*steptunestart;
    double currentRR=0;
-   vec currentRRs(N);
 
    // initial log likelihood ..................
    vec ll_olds(N);
-   for(int n=0; n<N; n++){
-     
-     ll_olds(n)= 
-       ddlsrpr(theta_temp.col(n),
-               tauis.col(n),
-               tau_prs(n),
-               nalts(span(lfr(n),lto(n))),
-               XX(span(xfr(n),xto(n))), 
-               PP(span(xfr(n),xto(n))), 
-               AA(span(xfr(n),xto(n)),span::all), 
-               AAf(span(xfr(n),xto(n)),span::all), 
-               ntasks(n), p );
-   }
-
    vec lp_olds(N);
+   std::vector<double> work(p);
    for(int n=0; n<N; n++){
-     lp_olds(n)=lndMvnc(theta_temp.col(n),vectorise(MU),Lprior);
+     ll_olds(n) = ec_fast::ddlsrpr_fast(theta_temp.colptr(n), tauis.colptr(n), tau_prs(n), ds.resp[n], p);
+     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
    }
  
    // draw storage ..................
@@ -1616,7 +1045,6 @@ void draw_dd_taupr( vec& ll_olds,
    mat  tau_pr_draw(N,Rk);
    
    arma::vec rrate(Rk);
-   mat RRs(N,Rk);
 
 
    // loop ..................    
@@ -1626,92 +1054,31 @@ void draw_dd_taupr( vec& ll_olds,
      Rcpp::checkUserInterrupt();
      
      // upper level *********
-     ULreg(trans(theta_temp), 
-           Z,                // upper level covariates if used
-           Bbar,  A, nu, V,  // prior
-           MU,               // outputs (MU, SIGMA, Lprior=chol(SIGMA))
-           SIGMA,
-           Lprior); 
+     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
+     prior_cache.update(vectorise(MU), Lprior);
  
      // n loop  *********
-     //theta
-     draw_ddsr_RWMH(ll_olds,            // ll for current betas
-                    lp_olds,
-                    theta_temp,          // container of current betas for all i
-                    tauis,
-                    tauconst,
-                    XX,
-                    PP,
-                    AA,
-                    AAf,
-                    nalts,
-                    ntasks,
-                    xfr,xto,lfr,lto,
-                    p,N,
-                    vectorise(MU),      // Mean Prior
-                    Lprior,             // VarCov Prior (chol)
-                    stay,               // tracking rejections
-                    tunes,              // i-level tuning parameters
-                    cores);       
+     //theta (uses ddlsrpr_fast consistently with tau_prs)
+     ec_fast::rwmh_step_fast<false>(
+       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
+       [&tauis, &tau_prs, p](int n, double const* th, ec_fast::RespData const& d) {
+         return ec_fast::ddlsrpr_fast(th, tauis.colptr(n), tau_prs(n), d, p);
+       });
 
      if(ir>1000){
        //tau
-       draw_dd_tauipr(ll_olds,
-                      tauis,
-                      theta_temp,
-                      tau_prs, //
-                      tauconst,
-                      delta,
-                      XX, 
-                      PP,
-                      AA,
-                      AAf,
-                      nalts,
-                      ntasks,  
-                      xfr, xto, lfr,lto,
-                      p, N, 
-                      cores);
-       
-       
+       ec_fast::draw_dd_tau_fast<true>(
+         ll_olds, tauis, theta_temp, &tau_prs, tauconst, delta, ds, rngs, p, N, cores);
 
        // delta_tau
        drawdelta(delta, tauis, K, N, cores);
-       
-       //update LL
-       // #pragma omp parallel for schedule(static)
-       //       for(int n=0; n<N; n++){
-       //         ll_olds(n)= 
-       //           ddlsrpr(theta_temp.col(n),
-       //                   tauis.col(n),
-       //                   tau_prs(n),
-       //                   nalts(span(lfr(n),lto(n))),
-       //                   XX(span(xfr(n),xto(n))), 
-       //                   PP(span(xfr(n),xto(n))), 
-       //                   AA(span(xfr(n),xto(n)),span::all), 
-       //                   AAf(span(xfr(n),xto(n)),span::all), 
-       //                   ntasks(n), p );
-       // }
-       
 
-       draw_dd_taupr( ll_olds,
-                      tauis,
-                      theta_temp,
-                      tau_prs,
-                      maxpaids,
-                      pr_mean,
-                      pr_sd,
-                      stay_prscr,
-                      pricetunes,
-                      tauconst,
-                      XX,
-                      PP,
-                      AA,
-                      AAf,
-                      nalts,
-                      ntasks,
-                      xfr,xto,lfr,lto,
-                      p,N,
-                      cores);
+       // price screening threshold
+       ec_fast::taupr_step_fast(
+         ll_olds, tau_prs, pr_mean, pr_sd, stay_prscr, pricetunes, ds, rngs, N, cores,
+         [&theta_temp, &tauis, p](int n, double cand_pr, ec_fast::RespData const& d) {
+           return ec_fast::ddlsrpr_fast(theta_temp.colptr(n), tauis.colptr(n), cand_pr, d, p);
+         });
        
        //price screening upper level mu_0, nu, alph, bet
        ULnormnorm(pr_mean, pr_sd,
@@ -1729,14 +1096,18 @@ void draw_dd_taupr( vec& ll_olds,
        //just for progress output
        currentRR=mean(stay/tunecounter); 
        //tune within tune range
-       if( (ir>=tunestart) & (ir<(tunestart+tunelength))){
+       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
          mh_tuner(tunes,stay/tunecounter);
+         if(ir > 1000 + tuneinterval){
+           mh_tuner(pricetunes, stay_prscr/tunecounter);
+         }
        }
        
        //reset
-       tunecounter=1;
+       tunecounter=0;
        stay_total+=stay;
        stay.fill(0);
+       stay_prscr.fill(0);
      }
      // end of loop
      
@@ -1815,6 +1186,8 @@ void draw_dd_taupr( vec& ll_olds,
    
    //output init
    arma::field<arma::vec>XdL(xdim);
+   auto rngs = ec_fast::make_indexed_rngs(R);
+   const int nthreads = std::max(1, cores);
    
    //start timer
    if(verbose){
@@ -1840,19 +1213,22 @@ void draw_dd_taupr( vec& ll_olds,
        mat demcontainer(nalt,R, fill::zeros);
        
        arma::vec prcs = PP(span(xpick,xpick+nalt-1));
+       arma::mat Atask = AA(span(xpick,xpick+nalt-1),span::all);
        
        //draw-level
-#pragma omp parallel for schedule(static) num_threads(cores)
+#pragma omp parallel for schedule(static) num_threads(nthreads)
        for (int ir = 0; ir <R; ++ir){
+         auto& rng = rngs[ir];
          
          //paras
          arma::vec theta = thetaDraw.slice(ir).col(n);
          arma::vec beta  = theta(arma::span(0,p-2));
          double beta_p = exp(theta(p-1));
          
-         arma::vec ab = AA(span(xpick,xpick+nalt-1),span::all)*beta - prcs*beta_p;
-         arma::vec pr = exp(ab)/(1+sum(exp(ab)));
-         int ch = sum(as_scalar(randu(1))>cumsum(pr));
+         arma::vec ab = Atask*beta - prcs*beta_p;
+         arma::vec eab = exp(ab);
+         arma::vec pr = eab/(1.0+sum(eab));
+         int ch = rng.rmuno2(pr);
          
          //if not outside good, choose inside good
          if(ch<nalt){
@@ -1898,6 +1274,8 @@ void draw_dd_taupr( vec& ll_olds,
    
    //output init
    arma::field<arma::vec>XdL(xdim);
+   auto rngs = ec_fast::make_indexed_rngs(R);
+   const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -1919,23 +1297,27 @@ void draw_dd_taupr( vec& ll_olds,
        mat demcontainer(nalt,R, fill::zeros);
        
        arma::vec prcs = PP(span(xpick,xpick+nalt-1));
+       arma::mat Atask = AA(span(xpick,xpick+nalt-1),span::all);
+       arma::mat Aftask = AAf(span(xpick,xpick+nalt-1),span::all);
        
        //draw-level
-#pragma omp parallel for schedule(static) num_threads(cores)
+#pragma omp parallel for schedule(static) num_threads(nthreads)
        for (int ir = 0; ir <R; ++ir){
+         auto& rng = rngs[ir];
          
          //paras
          arma::vec theta = thetaDraw.slice(ir).col(n);
          arma::vec beta  = theta(arma::span(0,p-2));
          double beta_p = exp(theta(p-1));
-         arma::vec ab = AA(span(xpick,xpick+nalt-1),span::all)*beta - prcs*beta_p;
-         arma::vec pr = exp(ab)/(1+sum(exp(ab)));
+         arma::vec ab = Atask*beta - prcs*beta_p;
+         arma::vec eab = exp(ab);
+         arma::vec pr = eab/(1.0+sum(eab));
          
          arma::vec taui  = tauDraw.slice(ir).col(n);
-         pr.elem(find((AAf(span(xpick,xpick+nalt-1),span::all)*taui)>0.01))*=0;
+         pr.elem(find((Aftask*taui)>0.01))*=0;
          
          //multinomial draw
-         int pick_draw = rmuno2(pr);
+         int pick_draw = rng.rmuno2(pr);
          
          //if not outside good, choose inside good
          if(pick_draw!=nalt){
@@ -1979,6 +1361,8 @@ void draw_dd_taupr( vec& ll_olds,
    
    //output init
    arma::field<arma::vec>XdL(xdim);
+   auto rngs = ec_fast::make_indexed_rngs(R);
+   const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -1999,27 +1383,29 @@ void draw_dd_taupr( vec& ll_olds,
        //temp storage
        mat demcontainer(nalt,R, fill::zeros);
        
-       ivec nalt_space = linspace<ivec>(0, nalt-1); 
-       
        arma::vec prcs = PP(span(xpick,xpick+nalt-1));
+       arma::mat Atask = AA(span(xpick,xpick+nalt-1),span::all);
+       arma::mat Aftask = AAf(span(xpick,xpick+nalt-1),span::all);
        
        //draw-level
-#pragma omp parallel for schedule(static) num_threads(cores)
+#pragma omp parallel for schedule(static) num_threads(nthreads)
        for (int ir = 0; ir <R; ++ir){
+         auto& rng = rngs[ir];
          
          //paras
          arma::vec theta = thetaDraw.slice(ir).col(n);
          arma::vec beta  = theta(arma::span(0,p-2));
          double beta_p = exp(theta(p-1));
-         arma::vec ab = AA(span(xpick,xpick+nalt-1),span::all)*beta - prcs*beta_p;
-         arma::vec pr = exp(ab)/(1+sum(exp(ab)));
+         arma::vec ab = Atask*beta - prcs*beta_p;
+         arma::vec eab = exp(ab);
+         arma::vec pr = eab/(1.0+sum(eab));
          
          arma::vec taui  = tauDraw.slice(ir).col(n);
-         pr.elem(find((AAf(span(xpick,xpick+nalt-1),span::all)*taui)>0.01))*=0;
+         pr.elem(find((Aftask*taui)>0.01))*=0;
          pr.elem(find((prcs>exp(  tau_pr_Draw(n,ir)  ))))*=0;
          
          //multinomial draw
-         int pick_draw = rmuno2(pr);
+         int pick_draw = rng.rmuno2(pr);
          
          //if not outside good, choose inside good
          if(pick_draw!=nalt){
@@ -2356,16 +1742,12 @@ void draw_dd_taupr( vec& ll_olds,
            ivec const& lto,
            int p, int N, int cores=1){
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs);
    vec ll_olds(N);
-#pragma omp parallel for schedule(static) num_threads(cores)
+#pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
    for(int n=0; n<N; n++){
-     ll_olds(n)= vdl_e(Theta.col(n),
-             nalts(span(lfr(n),lto(n))),
-             sumpxs(span(lfr(n),lto(n))), 
-             XX(span(xfr(n),xto(n))), 
-             PP(span(xfr(n),xto(n))), 
-             AA(span(xfr(n),xto(n)),span::all), 
-             ntasks(n), p);
+     ll_olds(n) = ec_fast::vdl_e_fast(Theta.colptr(n), ds.resp[n], p);
    }
    
    return(ll_olds);
@@ -2386,25 +1768,18 @@ void draw_dd_taupr( vec& ll_olds,
             ivec const& lto,
             int p, int N, int cores=1){
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs);
    int R = THETAS.n_slices;
-   mat ll_olds(N,R+1);
+   mat ll_olds(N, R);
    
    for(int r=0; r<R; r++){
      Rcpp::checkUserInterrupt();
-     ll_olds.col(r)= 
-       vd2LL(THETAS.slice(r),
-             XX, 
-             PP,
-             AA,
-             nalts,
-             sumpxs,  
-             ntasks,  
-             xfr,  
-             xto,  
-             lfr,  
-             lto,
-             p,
-             N, cores);
+     mat const& Th = THETAS.slice(r);
+#pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
+     for(int n=0; n<N; n++){
+       ll_olds(n, r) = ec_fast::vdl_e_fast(Th.colptr(n), ds.resp[n], p);
+     }
    }
    
    return(ll_olds);
@@ -2413,70 +1788,6 @@ void draw_dd_taupr( vec& ll_olds,
 
 
 //i-level draws RWMH
-void draw_vd2_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
-                   arma::vec& lp_olds,       // vectors of lp's, just for tracking 
-                   arma::mat& theta_temp,    // container of current betas for all i
-                   vec const& XX,             // data
-                   vec const& PP,
-                   mat const& AA,
-                   uvec const& nalts,
-                   vec const& sumpxs,  
-                   ivec const& ntasks,  
-                   ivec const& xfr,ivec const& xto,  
-                   ivec const& lfr,ivec const& lto,
-                   vec const& maxspents,
-                   int p, int N, 
-                   arma::vec const& mu,  // upper level mean
-                   arma::mat const& L,   // upper level chol(sigma)
-                   arma::vec& stay,      // rejection tracker, used for tuning
-                   arma::vec& tunes,     // i-level tuning parameters
-                   int cores=1){ 
-  
-
-#pragma omp parallel for schedule(static) num_threads(cores)
-  for(int n=0; n<N; n++){
-    
-    //local variables (thread-safe)
-    double llnew;
-    double lpnew;
-    vec theta_cand = theta_temp.col(n);
-    
-    //lp old draw (with updated mu,L)
-    lp_olds(n) = lndMvnc(theta_temp.col(n), mu, L);
-    
-    //candidate
-    theta_cand+= tunes(n)*(trans(L) * arma::randn(p));
-    
-    if(exp(theta_cand(p-1))>maxspents(n)){
-      
-      //eval
-      llnew = vdl_e(theta_cand,
-                   nalts(span(lfr(n),lto(n))),
-                   sumpxs(span(lfr(n),lto(n))), 
-                   XX(span(xfr(n),xto(n))), 
-                   PP(span(xfr(n),xto(n))), 
-                   AA(span(xfr(n),xto(n)),span::all), 
-                   ntasks(n), p );
-      
-      lpnew = lndMvnc(theta_cand, mu, L);
-      
-      //A-R
-      double ldiff = llnew + lpnew - ll_olds(n) - lp_olds(n);
-      
-      if(ldiff > log(randu(1)[0])){
-        theta_temp.col(n)= theta_cand;
-        ll_olds(n)       = llnew;
-        lp_olds(n)       = lpnew;
-      }else{
-        stay(n)+=1;
-      }
-      
-    }else{
-      stay(n)+=1;
-    }
-    
-  }
-}
 
 
 
@@ -2497,20 +1808,17 @@ void draw_vd2_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
                      int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
                      int progressinterval=100, int cores=1){ //report interval
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs);
+   auto rngs = ec_fast::make_indexed_rngs(N);
+   
    //initialize i-parameters
    arma::mat theta_temp(p,N); // container of current betas for all i
    theta_temp.fill(0);
    
-   vec maxspents(N);
    for(int n=0; n<N; n++){
-     maxspents(n) = max(sumpxs(span(lfr(n),lto(n))));
+     theta_temp(p-1, n) = std::log(ds.resp[n].maxspent + 0.01);
    }
-   
-   theta_temp.row(p-1) = trans(log(maxspents+0.01));
-   
-   //no covariates (Z) for now
-   mat Z(N,1);
-   Z.fill(1);
    
    // dimensions ..................
    int Rk=R/keep;
@@ -2521,6 +1829,10 @@ void draw_vd2_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
    mat MU      = Bbar;
    mat SIGMA   = eye(p,p);  
    mat Lprior  = trimatu(chol(SIGMA));
+   ec_fast::MVNPriorCache prior_cache;
+   prior_cache.update(vectorise(MU), Lprior);
+   ec_fast::ULWork ul_work;
+   ul_work.init(p, N, Bbar);
    
    // tuning ..................
    arma::vec stay(N);
@@ -2528,30 +1840,17 @@ void draw_vd2_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
    stay.fill(0);
    stay_total.fill(0);
    
-   int tunecounter = 1;
+   int tunecounter = 0;
    vec tunes = ones<vec>(N)*steptunestart;
    double currentRR=0;
-   vec currentRRs(N);
    
    // initial log likelihood ..................
    vec ll_olds(N);
-   for(int n=0; n<N; n++){
-     
-     ll_olds(n)= vdl_e(theta_temp.col(n),
-             nalts(span(lfr(n),lto(n))),
-             sumpxs(span(lfr(n),lto(n))), 
-             XX(span(xfr(n),xto(n))), 
-             PP(span(xfr(n),xto(n))), 
-             AA(span(xfr(n),xto(n)),span::all), 
-             ntasks(n), p );
-   }
-   // REprintf("Initial LL:");
-   // Rcout << sum(ll_olds);
-   // REprintf("\n");
-   
    vec lp_olds(N);
+   std::vector<double> work(p);
    for(int n=0; n<N; n++){
-     lp_olds(n)=lndMvnc(theta_temp.col(n),vectorise(MU),Lprior);
+     ll_olds(n) = ec_fast::vdl_e_fast(theta_temp.colptr(n), ds.resp[n], p);
+     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
    }
    
    // draw storage ..................
@@ -2562,7 +1861,6 @@ void draw_vd2_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
    vec  logpost = zeros<vec>(Rk);
    mat  MUDraw(Rk,p*m);  
    arma::vec rrate(Rk);
-   mat RRs(N,Rk);
    
    // loop ..................    
    startMcmcTimer();
@@ -2571,31 +1869,15 @@ void draw_vd2_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
      Rcpp::checkUserInterrupt();
      
      // upper level *********
-     ULreg(trans(theta_temp), 
-           Z,                // upper level covariates if used
-           Bbar,  A, nu, V,  // prior
-           MU,               // outputs (MU, SIGMA, Lprior=chol(SIGMA))
-           SIGMA,
-           Lprior); 
+     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
+     prior_cache.update(vectorise(MU), Lprior);
      
      // n loop  *********
-     draw_vd2_RWMH(ll_olds,            // ll for current betas
-                   lp_olds,
-                   theta_temp,          // container of current betas for all i
-                   XX,
-                   PP,
-                   AA,
-                   nalts,
-                   sumpxs,
-                   ntasks,
-                   xfr,xto,lfr,lto,
-                   maxspents,
-                   p,N,
-                   vectorise(MU),      // Mean Prior
-                   Lprior,             // VarCov Prior (chol)
-                   stay,               // tracking rejections
-                   tunes,              // i-level tuning parameters
-                   cores);       
+     ec_fast::rwmh_step_fast<true>(
+       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
+       [p](int /*n*/, double const* th, ec_fast::RespData const& d) {
+         return ec_fast::vdl_e_fast(th, d, p);
+       });
      
      // tuning stuff ..................
      tunecounter+=1; // update counter within tune interval
@@ -2606,12 +1888,12 @@ void draw_vd2_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
        //just for progress output
        currentRR=mean(stay/tunecounter); 
        //tune within tune range
-       if( (ir>=tunestart) & (ir<(tunestart+tunelength))){
+       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
          mh_tuner(tunes,stay/tunecounter);
        }
        
        //reset
-       tunecounter=1;
+       tunecounter=0;
        stay_total+=stay;
        stay.fill(0);
      }
@@ -2728,17 +2010,12 @@ void draw_vd2_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
            ivec const& lto,
            int p, int N, int cores=1){
    
-
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs);
    vec ll_olds(N);
-#pragma omp parallel for schedule(static) num_threads(cores)
+#pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
    for(int n=0; n<N; n++){
-     ll_olds(n)= vdl_n(Theta.col(n),
-             nalts(span(lfr(n),lto(n))),
-             sumpxs(span(lfr(n),lto(n))), 
-             XX(span(xfr(n),xto(n))), 
-             PP(span(xfr(n),xto(n))), 
-             AA(span(xfr(n),xto(n)),span::all), 
-             ntasks(n), p);
+     ll_olds(n) = ec_fast::vdl_n_fast(Theta.colptr(n), ds.resp[n], p);
    }
    
    return(ll_olds);
@@ -2759,25 +2036,18 @@ void draw_vd2_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
             ivec const& lto,
             int p, int N, int cores=1){
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs);
    int R = THETAS.n_slices;
-   mat ll_olds(N,R+1);
+   mat ll_olds(N, R);
    
    for(int r=0; r<R; r++){
      Rcpp::checkUserInterrupt();
-     ll_olds.col(r)= 
-       vdnLL(THETAS.slice(r),
-             XX, 
-             PP,
-             AA,
-             nalts,
-             sumpxs,  
-             ntasks,  
-             xfr,  
-             xto,  
-             lfr,  
-             lto,
-             p,
-             N, cores);
+     mat const& Th = THETAS.slice(r);
+#pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
+     for(int n=0; n<N; n++){
+       ll_olds(n, r) = ec_fast::vdl_n_fast(Th.colptr(n), ds.resp[n], p);
+     }
    }
    
    return(ll_olds);
@@ -2786,70 +2056,6 @@ void draw_vd2_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
 
 
 //i-level draws RWMH
-void draw_vdn_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
-                   arma::vec& lp_olds,       // vectors of lp's, just for tracking 
-                   arma::mat& theta_temp,    // container of current betas for all i
-                   vec const& XX,             // data
-                   vec const& PP,
-                   mat const& AA,
-                   uvec const& nalts,
-                   vec const& sumpxs,  
-                   ivec const& ntasks,  
-                   ivec const& xfr,ivec const& xto,  
-                   ivec const& lfr,ivec const& lto,
-                   vec const& maxspents,
-                   int p, int N, 
-                   arma::vec const& mu,  // upper level mean
-                   arma::mat const& L,   // upper level chol(sigma)
-                   arma::vec& stay,      // rejection tracker, used for tuning
-                   arma::vec& tunes,     // i-level tuning parameters
-                   int cores=1){ 
-  
-
-#pragma omp parallel for schedule(static) num_threads(cores)
-  for(int n=0; n<N; n++){
-    
-    //local variables (thread-safe)
-    double llnew;
-    double lpnew;
-    vec theta_cand = theta_temp.col(n);
-    
-    //lp old draw (with updated mu,L)
-    lp_olds(n) = lndMvnc(theta_temp.col(n), mu, L);
-    
-    //candidate
-    theta_cand+= tunes(n)*(trans(L) * arma::randn(p));
-    
-    if(exp(theta_cand(p-1))>maxspents(n)){
-      
-      //eval
-      llnew = vdl_n(theta_cand,
-                   nalts(span(lfr(n),lto(n))),
-                   sumpxs(span(lfr(n),lto(n))), 
-                   XX(span(xfr(n),xto(n))), 
-                   PP(span(xfr(n),xto(n))), 
-                   AA(span(xfr(n),xto(n)),span::all), 
-                   ntasks(n), p );
-      
-      lpnew = lndMvnc(theta_cand, mu, L);
-      
-      //A-R
-      double ldiff = llnew + lpnew - ll_olds(n) - lp_olds(n);
-      
-      if(ldiff > log(randu(1)[0])){
-        theta_temp.col(n)= theta_cand;
-        ll_olds(n)       = llnew;
-        lp_olds(n)       = lpnew;
-      }else{
-        stay(n)+=1;
-      }
-      
-    }else{
-      stay(n)+=1;
-    }
-    
-  }
-}
 
 
 
@@ -2870,20 +2076,17 @@ void draw_vdn_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
                      int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
                      int progressinterval=100, int cores=1){ //report interval
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs);
+   auto rngs = ec_fast::make_indexed_rngs(N);
+   
    //initialize i-parameters
    arma::mat theta_temp(p,N); // container of current betas for all i
    theta_temp.fill(0);
    
-   vec maxspents(N);
    for(int n=0; n<N; n++){
-     maxspents(n) = max(sumpxs(span(lfr(n),lto(n))));
+     theta_temp(p-1, n) = std::log(ds.resp[n].maxspent + 0.01);
    }
-   
-   theta_temp.row(p-1) = trans(log(maxspents+0.01));
-   
-   //no covariates (Z) for now
-   mat Z(N,1);
-   Z.fill(1);
    
    // dimensions ..................
    int Rk=R/keep;
@@ -2894,6 +2097,10 @@ void draw_vdn_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
    mat MU      = Bbar;
    mat SIGMA   = eye(p,p);  
    mat Lprior  = trimatu(chol(SIGMA));
+   ec_fast::MVNPriorCache prior_cache;
+   prior_cache.update(vectorise(MU), Lprior);
+   ec_fast::ULWork ul_work;
+   ul_work.init(p, N, Bbar);
    
    // tuning ..................
    arma::vec stay(N);
@@ -2901,31 +2108,17 @@ void draw_vdn_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
    stay.fill(0);
    stay_total.fill(0);
    
-   int tunecounter = 1;
+   int tunecounter = 0;
    vec tunes = ones<vec>(N)*steptunestart;
    double currentRR=0;
-   vec currentRRs(N);
    
    // initial log likelihood ..................
    vec ll_olds(N);
-   for(int n=0; n<N; n++){
-     
-     ll_olds(n)= vdl_n(theta_temp.col(n),
-             nalts(span(lfr(n),lto(n))),
-             sumpxs(span(lfr(n),lto(n))), 
-             XX(span(xfr(n),xto(n))), 
-             PP(span(xfr(n),xto(n))), 
-             AA(span(xfr(n),xto(n)),span::all), 
-             ntasks(n), p );
-   }
-   // REprintf("Initial LL:");
-   // Rcout << sum(ll_olds);
-   // REprintf("\n");
-   
-   
    vec lp_olds(N);
+   std::vector<double> work(p);
    for(int n=0; n<N; n++){
-     lp_olds(n)=lndMvnc(theta_temp.col(n),vectorise(MU),Lprior);
+     ll_olds(n) = ec_fast::vdl_n_fast(theta_temp.colptr(n), ds.resp[n], p);
+     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
    }
    
    // draw storage ..................
@@ -2936,7 +2129,6 @@ void draw_vdn_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
    vec  logpost = zeros<vec>(Rk);
    mat  MUDraw(Rk,p*m);  
    arma::vec rrate(Rk);
-   mat RRs(N,Rk);
    
    // loop ..................    
    startMcmcTimer();
@@ -2945,31 +2137,15 @@ void draw_vdn_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
      Rcpp::checkUserInterrupt();
      
      // upper level *********
-     ULreg(trans(theta_temp), 
-           Z,                // upper level covariates if used
-           Bbar,  A, nu, V,  // prior
-           MU,               // outputs (MU, SIGMA, Lprior=chol(SIGMA))
-           SIGMA,
-           Lprior); 
+     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
+     prior_cache.update(vectorise(MU), Lprior);
      
      // n loop  *********
-     draw_vdn_RWMH(ll_olds,            // ll for current betas
-                   lp_olds,
-                   theta_temp,          // container of current betas for all i
-                   XX,
-                   PP,
-                   AA,
-                   nalts,
-                   sumpxs,
-                   ntasks,
-                   xfr,xto,lfr,lto,
-                   maxspents,
-                   p,N,
-                   vectorise(MU),      // Mean Prior
-                   Lprior,             // VarCov Prior (chol)
-                   stay,               // tracking rejections
-                   tunes,              // i-level tuning parameters
-                   cores);       
+     ec_fast::rwmh_step_fast<true>(
+       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
+       [p](int /*n*/, double const* th, ec_fast::RespData const& d) {
+         return ec_fast::vdl_n_fast(th, d, p);
+       });
      
      // tuning stuff ..................
      tunecounter+=1; // update counter within tune interval
@@ -2980,12 +2156,12 @@ void draw_vdn_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
        //just for progress output
        currentRR=mean(stay/tunecounter); 
        //tune within tune range
-       if( (ir>=tunestart) & (ir<(tunestart+tunelength))){
+       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
          mh_tuner(tunes,stay/tunecounter);
        }
        
        //reset
-       tunecounter=1;
+       tunecounter=0;
        stay_total+=stay;
        stay.fill(0);
      }
@@ -3177,20 +2353,12 @@ void draw_vdn_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
               ivec const& lto,
               int p, int N, int cores=1){
    
-
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs, &AAf, true);
    vec ll_olds(N);
-#pragma omp parallel for schedule(static) num_threads(cores)
+#pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
    for(int n=0; n<N; n++){
-     ll_olds(n)= vdl_sr_n(
-       Theta.col(n),
-       tauis.col(n),
-       nalts(span(lfr(n),lto(n))),
-       sumpxs(span(lfr(n),lto(n))), 
-       XX(span(xfr(n),xto(n))), 
-       PP(span(xfr(n),xto(n))), 
-       AA(span(xfr(n),xto(n)),span::all), 
-       AAf(span(xfr(n),xto(n)),span::all), 
-       ntasks(n), p);
+     ll_olds(n) = ec_fast::vdl_sr_n_fast(Theta.colptr(n), tauis.colptr(n), ds.resp[n], p);
    }
    
    return(ll_olds);
@@ -3214,27 +2382,19 @@ void draw_vdn_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
               ivec const& lto,
               int p, int N, int cores=1){
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs, &AAf, true);
    int R = THETAS.n_slices;
-   mat ll_olds(N,R+1);
+   mat ll_olds(N, R);
    
    for(int r=0; r<R; r++){
      Rcpp::checkUserInterrupt();
-     ll_olds.col(r)= 
-       vdsr2LL(THETAS.slice(r),
-               TAUIS.slice(r),
-               XX, 
-               PP,
-               AA,
-               AAf,
-               nalts,
-               sumpxs,  
-               ntasks,  
-               xfr,  
-               xto,  
-               lfr,  
-               lto,
-               p,
-               N, cores);
+     mat const& Th = THETAS.slice(r);
+     imat const& Ta = TAUIS.slice(r);
+#pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
+     for(int n=0; n<N; n++){
+       ll_olds(n, r) = ec_fast::vdl_sr_n_fast(Th.colptr(n), Ta.colptr(n), ds.resp[n], p);
+     }
    }
    
    return(ll_olds);
@@ -3258,20 +2418,12 @@ void draw_vdn_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
               ivec const& lto,
               int p, int N, int cores=1){
    
-
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs, &AAf, true);
    vec ll_olds(N);
-#pragma omp parallel for schedule(static) num_threads(cores)
+#pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
    for(int n=0; n<N; n++){
-     ll_olds(n)= vdl_sr_e(
-       Theta.col(n),
-       tauis.col(n),
-       nalts(span(lfr(n),lto(n))),
-       sumpxs(span(lfr(n),lto(n))), 
-       XX(span(xfr(n),xto(n))), 
-       PP(span(xfr(n),xto(n))), 
-       AA(span(xfr(n),xto(n)),span::all), 
-       AAf(span(xfr(n),xto(n)),span::all), 
-       ntasks(n), p);
+     ll_olds(n) = ec_fast::vdl_sr_e_fast(Theta.colptr(n), tauis.colptr(n), ds.resp[n], p);
    }
    
    return(ll_olds);
@@ -3295,27 +2447,19 @@ void draw_vdn_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
               ivec const& lto,
               int p, int N, int cores=1){
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs, &AAf, true);
    int R = THETAS.n_slices;
-   mat ll_olds(N,R+1);
+   mat ll_olds(N, R);
    
    for(int r=0; r<R; r++){
      Rcpp::checkUserInterrupt();
-     ll_olds.col(r)= 
-       vdsreLL(THETAS.slice(r),
-               TAUIS.slice(r),
-               XX, 
-               PP,
-               AA,
-               AAf,
-               nalts,
-               sumpxs,  
-               ntasks,  
-               xfr,  
-               xto,  
-               lfr,  
-               lto,
-               p,
-               N, cores);
+     mat const& Th = THETAS.slice(r);
+     imat const& Ta = TAUIS.slice(r);
+#pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
+     for(int n=0; n<N; n++){
+       ll_olds(n, r) = ec_fast::vdl_sr_e_fast(Th.colptr(n), Ta.colptr(n), ds.resp[n], p);
+     }
    }
    
    return(ll_olds);
@@ -3324,301 +2468,10 @@ void draw_vdn_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
 
 
 
-void draw_vdsr2_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
-                     arma::vec& lp_olds,       // vectors of lp's, just for tracking 
-                     arma::mat& theta_temp,    // container of current betas for all i
-                     arma::imat const& tauis, 
-                     arma::imat const& tauconsts,
-                     vec const& XX,             // data
-                     vec const& PP,
-                     mat const& AA,
-                     mat const& AAf,
-                     uvec const& nalts,
-                     vec const& sumpxs,  
-                     ivec const& ntasks,  
-                     ivec const& xfr,ivec const& xto,  
-                     ivec const& lfr,ivec const& lto,
-                     vec const& maxspents,
-                     int p, int N, 
-                     arma::vec const& mu,  // upper level mean
-                     arma::mat const& L,   // upper level chol(sigma)
-                     arma::vec& stay,      // rejection tracker, used for tuning
-                     arma::vec& tunes,     // i-level tuning parameters
-                     int cores=1){ 
-  
-
-#pragma omp parallel for schedule(static) num_threads(cores)
-  for(int n=0; n<N; n++){
-    
-    //local variables (thread-safe)
-    double llnew;
-    double lpnew;
-    vec theta_cand = theta_temp.col(n);
-    
-    //lp old draw (with updated mu,L)
-    lp_olds(n) = lndMvnc(theta_temp.col(n), mu, L);
-    
-    //candidate
-    theta_cand+= tunes(n)*(trans(L) * arma::randn(p));
-    
-    if(exp(theta_cand(p-1))>maxspents(n)){
-      
-      //eval
-      llnew = vdl_sr_n(theta_cand,
-                     tauis.col(n),
-                     nalts(span(lfr(n),lto(n))),
-                     sumpxs(span(lfr(n),lto(n))), 
-                     XX(span(xfr(n),xto(n))), 
-                     PP(span(xfr(n),xto(n))), 
-                     AA(span(xfr(n),xto(n)),span::all), 
-                     AAf(span(xfr(n),xto(n)),span::all), 
-                     ntasks(n), p );
-      
-      lpnew = lndMvnc(theta_cand, mu, L);
-      
-      //A-R
-      double ldiff = llnew + lpnew - ll_olds(n) - lp_olds(n);
-      
-      if(ldiff > log(randu(1)[0])){
-        theta_temp.col(n)= theta_cand;
-        ll_olds(n)       = llnew;
-        lp_olds(n)       = lpnew;
-      }else{
-        stay(n)+=1;
-      }
-      
-    }else{
-      stay(n)+=1;
-    }
-    
-  }
-}
  
- void draw_vdsre_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
-                      arma::vec& lp_olds,       // vectors of lp's, just for tracking 
-                      arma::mat& theta_temp,    // container of current betas for all i
-                      arma::imat const& tauis, 
-                      arma::imat const& tauconsts,
-                      vec const& XX,             // data
-                      vec const& PP,
-                      mat const& AA,
-                      mat const& AAf,
-                      uvec const& nalts,
-                      vec const& sumpxs,  
-                      ivec const& ntasks,  
-                      ivec const& xfr,ivec const& xto,  
-                      ivec const& lfr,ivec const& lto,
-                      vec const& maxspents,
-                      int p, int N, 
-                      arma::vec const& mu,  // upper level mean
-                      arma::mat const& L,   // upper level chol(sigma)
-                      arma::vec& stay,      // rejection tracker, used for tuning
-                      arma::vec& tunes,     // i-level tuning parameters
-                      int cores=1){ 
-   
-
-#pragma omp parallel for schedule(static) num_threads(cores)
-   for(int n=0; n<N; n++){
-     
-     //local variables (thread-safe)
-     double llnew;
-     double lpnew;
-     vec theta_cand = theta_temp.col(n);
-     
-     //lp old draw (with updated mu,L)
-     lp_olds(n) = lndMvnc(theta_temp.col(n), mu, L);
-     
-     //candidate
-     theta_cand+= tunes(n)*(trans(L) * arma::randn(p));
-     
-     if(exp(theta_cand(p-1))>maxspents(n)){
-       
-       //eval
-       llnew = vdl_sr_e(theta_cand,
-                        tauis.col(n),
-                        nalts(span(lfr(n),lto(n))),
-                        sumpxs(span(lfr(n),lto(n))), 
-                        XX(span(xfr(n),xto(n))), 
-                        PP(span(xfr(n),xto(n))), 
-                        AA(span(xfr(n),xto(n)),span::all), 
-                        AAf(span(xfr(n),xto(n)),span::all), 
-                        ntasks(n), p );
-       
-       lpnew = lndMvnc(theta_cand, mu, L);
-       
-       //A-R
-       double ldiff = llnew + lpnew - ll_olds(n) - lp_olds(n);
-       
-       if(ldiff > log(randu(1)[0])){
-         theta_temp.col(n)= theta_cand;
-         ll_olds(n)       = llnew;
-         lp_olds(n)       = lpnew;
-       }else{
-         stay(n)+=1;
-       }
-       
-     }else{
-       stay(n)+=1;
-     }
-     
-   }
- }
  
 
-void draw_tau(arma::vec& ll_olds,
-              imat& tauis,
-              arma::mat const& theta_temp,
-              imat const& tauconst,
-              mat const& delta,
-              vec const& XX, 
-              vec const& PP,
-              mat const& AA,
-              mat const& AAf,
-              uvec const& nalts,
-              vec const& sumpxs,  
-              ivec const& ntasks,  
-              ivec const& xfr,  
-              ivec const& xto,  
-              ivec const& lfr,  
-              ivec const& lto,
-              int p, int N, int cores){
-  
-  int K=tauconst.n_rows;
-  
-  
-
-#pragma omp parallel for schedule(static) num_threads(cores)
-  for(int n=0; n<N; n++){
-    double ll0;
-    double ll1;
-    
-    for(int kk=0; kk<K; kk++){
-      
-      if(tauconst(kk,n)==1){
-        
-        if(tauis(kk,n)==1){
-          
-          ll1=ll_olds(n);
-          
-          ivec tauk0=tauis.col(n);
-          tauk0(kk)=0;
-          ll0 = vdl_sr_n(theta_temp.col(n),
-                       tauk0,
-                       nalts(span(lfr(n),lto(n))),
-                       sumpxs(span(lfr(n),lto(n))), 
-                       XX(span(xfr(n),xto(n))), 
-                       PP(span(xfr(n),xto(n))), 
-                       AA(span(xfr(n),xto(n)),span::all), 
-                       AAf(span(xfr(n),xto(n)),span::all), 
-                       ntasks(n), p );
-        }else{
-          ll0=ll_olds(n);
-          
-          ivec tauk1=tauis.col(n);
-          tauk1(kk)=1;
-          ll1 = vdl_sr_n(theta_temp.col(n),
-                       tauk1,
-                       nalts(span(lfr(n),lto(n))),
-                       sumpxs(span(lfr(n),lto(n))), 
-                       XX(span(xfr(n),xto(n))), 
-                       PP(span(xfr(n),xto(n))), 
-                       AA(span(xfr(n),xto(n)),span::all), 
-                       AAf(span(xfr(n),xto(n)),span::all), 
-                       ntasks(n), p );  
-        }
-        
-        double probsc = (exp(ll1) * (delta(kk))) / 
-          (exp(ll1) * (delta(kk)) + exp(ll0)*(1-delta(kk)  )); 
-        
-        tauis(kk,n)= Rf_rbinom( 1, probsc );
-        
-        if(tauis(kk,n)==1){
-          ll_olds(n)=ll1;
-        }else{
-          ll_olds(n)=ll0;
-        }
-        
-      }
-    }//k=loop
-  }//nloop
-}
  
- void draw_taue(arma::vec& ll_olds,
-               imat& tauis,
-               arma::mat const& theta_temp,
-               imat const& tauconst,
-               mat const& delta,
-               vec const& XX, 
-               vec const& PP,
-               mat const& AA,
-               mat const& AAf,
-               uvec const& nalts,
-               vec const& sumpxs,  
-               ivec const& ntasks,  
-               ivec const& xfr,  
-               ivec const& xto,  
-               ivec const& lfr,  
-               ivec const& lto,
-               int p, int N, int cores){
-   
-   int K=tauconst.n_rows;
-   
-   
-#pragma omp parallel for schedule(static) num_threads(cores)
-   for(int n=0; n<N; n++){
-     double ll0;
-     double ll1;
-     
-     for(int kk=0; kk<K; kk++){
-       
-       if(tauconst(kk,n)==1){
-         
-         if(tauis(kk,n)==1){
-           
-           ll1=ll_olds(n);
-           
-           ivec tauk0=tauis.col(n);
-           tauk0(kk)=0;
-           ll0 = vdl_sr_e(theta_temp.col(n),
-                          tauk0,
-                          nalts(span(lfr(n),lto(n))),
-                          sumpxs(span(lfr(n),lto(n))), 
-                          XX(span(xfr(n),xto(n))), 
-                          PP(span(xfr(n),xto(n))), 
-                          AA(span(xfr(n),xto(n)),span::all), 
-                          AAf(span(xfr(n),xto(n)),span::all), 
-                          ntasks(n), p );
-         }else{
-           ll0=ll_olds(n);
-           
-           ivec tauk1=tauis.col(n);
-           tauk1(kk)=1;
-           ll1 = vdl_sr_e(theta_temp.col(n),
-                          tauk1,
-                          nalts(span(lfr(n),lto(n))),
-                          sumpxs(span(lfr(n),lto(n))), 
-                          XX(span(xfr(n),xto(n))), 
-                          PP(span(xfr(n),xto(n))), 
-                          AA(span(xfr(n),xto(n)),span::all), 
-                          AAf(span(xfr(n),xto(n)),span::all), 
-                          ntasks(n), p );  
-         }
-         
-         double probsc = (exp(ll1) * (delta(kk))) / 
-           (exp(ll1) * (delta(kk)) + exp(ll0)*(1-delta(kk)  )); 
-         
-         tauis(kk,n)= Rf_rbinom( 1, probsc );
-         
-         if(tauis(kk,n)==1){
-           ll_olds(n)=ll1;
-         }else{
-           ll_olds(n)=ll0;
-         }
-         
-       }
-     }//k=loop
-   }//nloop
- }
  
  //loop_vdrs2_RWMH
  
@@ -3642,20 +2495,17 @@ void draw_tau(arma::vec& ll_olds,
                        int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
                        int progressinterval=100, int cores=1){ //report interval
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs, &AAf, true);
+   auto rngs = ec_fast::make_indexed_rngs(N);
+   
    //initialize i-parameters
    arma::mat theta_temp(p,N); // container of current betas for all i
    theta_temp.fill(0);
    
-   vec maxspents(N);
    for(int n=0; n<N; n++){
-     maxspents(n) = max(sumpxs(span(lfr(n),lto(n))));
+     theta_temp(p-1, n) = std::log(ds.resp[n].maxspent + 0.01);
    }
-   
-   theta_temp.row(p-1) = trans(log(maxspents+0.01));
-   
-   //no covariates (Z) for now
-   mat Z(N,1);
-   Z.fill(1);
    
    // dimensions ..................
    int Rk=R/keep;
@@ -3667,6 +2517,10 @@ void draw_tau(arma::vec& ll_olds,
    mat MU      = Bbar;
    mat SIGMA   = eye(p,p);  
    mat Lprior  = trimatu(chol(SIGMA));
+   ec_fast::MVNPriorCache prior_cache;
+   prior_cache.update(vectorise(MU), Lprior);
+   ec_fast::ULWork ul_work;
+   ul_work.init(p, N, Bbar);
    imat tauis   = tauconst;
    vec delta(K); delta.fill(0.5);
    
@@ -3676,35 +2530,18 @@ void draw_tau(arma::vec& ll_olds,
    stay.fill(0);
    stay_total.fill(0);
    
-   int tunecounter = 1;
+   int tunecounter = 0;
    vec tunes = ones<vec>(N)*steptunestart;
    double currentRR=0;
-   vec currentRRs(N);
    
    
    // initial log likelihood ..................
    vec ll_olds(N);
-   for(int n=0; n<N; n++){
-     
-     ll_olds(n)= vdl_sr_n(theta_temp.col(n),
-             tauis.col(n),
-             nalts(span(lfr(n),lto(n))),
-             sumpxs(span(lfr(n),lto(n))), 
-             XX(span(xfr(n),xto(n))), 
-             PP(span(xfr(n),xto(n))), 
-             AA(span(xfr(n),xto(n)),span::all), 
-             AAf(span(xfr(n),xto(n)),span::all), 
-             ntasks(n), p );
-   }
-   
-   // REprintf("Initial LL:");
-   // Rcout << sum(ll_olds);
-   // REprintf("\n");
-   
-   
    vec lp_olds(N);
+   std::vector<double> work(p);
    for(int n=0; n<N; n++){
-     lp_olds(n)=lndMvnc(theta_temp.col(n),vectorise(MU),Lprior);
+     ll_olds(n) = ec_fast::vdl_sr_n_fast(theta_temp.colptr(n), tauis.colptr(n), ds.resp[n], p);
+     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
    }
    
    // draw storage ..................
@@ -3718,10 +2555,7 @@ void draw_tau(arma::vec& ll_olds,
    mat  deltaDraw(Rk,K);  
    
    mat  loglikeM = zeros<mat>(N,Rk);
-   
-   
    arma::vec rrate(Rk);
-   mat RRs(N,Rk);
    
 
    // loop ..................    
@@ -3731,83 +2565,26 @@ void draw_tau(arma::vec& ll_olds,
      Rcpp::checkUserInterrupt();
      
      // upper level *********
-     ULreg(trans(theta_temp), 
-           Z,                // upper level covariates if used
-           Bbar,  A, nu, V,  // prior
-           MU,               // outputs (MU, SIGMA, Lprior=chol(SIGMA))
-           SIGMA,
-           Lprior); 
+     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
+     prior_cache.update(vectorise(MU), Lprior);
      
      
      // n loop  *********
      //theta
-     draw_vdsr2_RWMH(ll_olds,            // ll for current betas
-                     lp_olds,
-                     theta_temp,          // container of current betas for all i
-                     tauis,
-                     tauconst,
-                     XX,
-                     PP,
-                     AA,
-                     AAf,
-                     nalts,
-                     sumpxs,
-                     ntasks,
-                     xfr,xto,lfr,lto,
-                     maxspents,
-                     p,N,
-                     vectorise(MU),      // Mean Prior
-                     Lprior,             // VarCov Prior (chol)
-                     stay,               // tracking rejections
-                     tunes,              // i-level tuning parameters
-                     cores);       
+     ec_fast::rwmh_step_fast<true>(
+       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
+       [&tauis, p](int n, double const* th, ec_fast::RespData const& d) {
+         return ec_fast::vdl_sr_n_fast(th, tauis.colptr(n), d, p);
+       });
      
      if(ir>1000){
        //tau
-       draw_tau(ll_olds,
-                tauis,
-                theta_temp,
-                tauconst, 
-                delta,
-                XX, 
-                PP,
-                AA,
-                AAf,
-                nalts,
-                sumpxs,  
-                ntasks,  
-                xfr, xto, lfr,lto,
-                p, N, 
-                cores);
+       ec_fast::draw_vd_tau_fast<false, false>(
+         ll_olds, tauis, theta_temp, nullptr, tauconst, delta, ds, rngs, p, N, cores);
        
        // delta_tau
-       
        drawdelta(delta, tauis, K, N, cores);
-       
-       //update LL
-       // #pragma omp parallel for schedule(static)
-       // for(int n=0; n<N; n++){
-       //   
-       //   ll_olds(n)= 
-       //     vdl_sr_n(theta_temp.col(n),
-       //           tauis.col(n),
-       //           nalts(span(lfr(n),lto(n))),
-       //           sumpxs(span(lfr(n),lto(n))), 
-       //           XX(span(xfr(n),xto(n))), 
-       //           PP(span(xfr(n),xto(n))), 
-       //           AA(span(xfr(n),xto(n)),span::all), 
-       //           AAf(span(xfr(n),xto(n)),span::all), 
-       //           ntasks(n), p );
-       // }
-       
      }
-     // for(int kk=0; kk<K; kk++){
-     //   double tsum=sum(tauis.row(kk));
-     //   delta(kk)=rbeta(1,tsum, N-tsum+1)(0);
-     // }
-     // vec tsums = sum(tauis,1)
-     
-     
      
      // tuning stuff ..................
      tunecounter+=1; // update counter within tune interval
@@ -3818,12 +2595,12 @@ void draw_tau(arma::vec& ll_olds,
        //just for progress output
        currentRR=mean(stay/tunecounter); 
        //tune within tune range
-       if( (ir>=tunestart) & (ir<(tunestart+tunelength))){
+       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
          mh_tuner(tunes,stay/tunecounter);
        }
        
        //reset
-       tunecounter=1;
+       tunecounter=0;
        stay_total+=stay;
        stay.fill(0);
      }
@@ -3890,20 +2667,17 @@ void draw_tau(arma::vec& ll_olds,
                         int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
                         int progressinterval=100, int cores=1){ //report interval
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs, &AAf, true);
+   auto rngs = ec_fast::make_indexed_rngs(N);
+   
    //initialize i-parameters
    arma::mat theta_temp(p,N); // container of current betas for all i
    theta_temp.fill(0);
    
-   vec maxspents(N);
    for(int n=0; n<N; n++){
-     maxspents(n) = max(sumpxs(span(lfr(n),lto(n))));
+     theta_temp(p-1, n) = std::log(ds.resp[n].maxspent + 0.01);
    }
-   
-   theta_temp.row(p-1) = trans(log(maxspents+0.01));
-   
-   //no covariates (Z) for now
-   mat Z(N,1);
-   Z.fill(1);
    
    // dimensions ..................
    int Rk=R/keep;
@@ -3915,6 +2689,10 @@ void draw_tau(arma::vec& ll_olds,
    mat MU      = Bbar;
    mat SIGMA   = eye(p,p);  
    mat Lprior  = trimatu(chol(SIGMA));
+   ec_fast::MVNPriorCache prior_cache;
+   prior_cache.update(vectorise(MU), Lprior);
+   ec_fast::ULWork ul_work;
+   ul_work.init(p, N, Bbar);
    imat tauis   = tauconst;
    vec delta(K); delta.fill(0.5);
    
@@ -3924,35 +2702,18 @@ void draw_tau(arma::vec& ll_olds,
    stay.fill(0);
    stay_total.fill(0);
    
-   int tunecounter = 1;
+   int tunecounter = 0;
    vec tunes = ones<vec>(N)*steptunestart;
    double currentRR=0;
-   vec currentRRs(N);
    
    
    // initial log likelihood ..................
    vec ll_olds(N);
-   for(int n=0; n<N; n++){
-     
-     ll_olds(n)= vdl_sr_e(theta_temp.col(n),
-             tauis.col(n),
-             nalts(span(lfr(n),lto(n))),
-             sumpxs(span(lfr(n),lto(n))), 
-             XX(span(xfr(n),xto(n))), 
-             PP(span(xfr(n),xto(n))), 
-             AA(span(xfr(n),xto(n)),span::all), 
-             AAf(span(xfr(n),xto(n)),span::all), 
-             ntasks(n), p );
-   }
-   
-   // REprintf("Initial LL:");
-   // Rcout << sum(ll_olds);
-   // REprintf("\n");
-   
-   
    vec lp_olds(N);
+   std::vector<double> work(p);
    for(int n=0; n<N; n++){
-     lp_olds(n)=lndMvnc(theta_temp.col(n),vectorise(MU),Lprior);
+     ll_olds(n) = ec_fast::vdl_sr_e_fast(theta_temp.colptr(n), tauis.colptr(n), ds.resp[n], p);
+     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
    }
    
    // draw storage ..................
@@ -3966,10 +2727,7 @@ void draw_tau(arma::vec& ll_olds,
    mat  deltaDraw(Rk,K);  
    
    mat  loglikeM = zeros<mat>(N,Rk);
-   
-   
    arma::vec rrate(Rk);
-   mat RRs(N,Rk);
    
 
    // loop ..................    
@@ -3979,83 +2737,26 @@ void draw_tau(arma::vec& ll_olds,
      Rcpp::checkUserInterrupt();
      
      // upper level *********
-     ULreg(trans(theta_temp), 
-           Z,                // upper level covariates if used
-           Bbar,  A, nu, V,  // prior
-           MU,               // outputs (MU, SIGMA, Lprior=chol(SIGMA))
-           SIGMA,
-           Lprior); 
+     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
+     prior_cache.update(vectorise(MU), Lprior);
      
      
      // n loop  *********
      //theta
-     draw_vdsre_RWMH(ll_olds,            // ll for current betas
-                     lp_olds,
-                     theta_temp,          // container of current betas for all i
-                     tauis,
-                     tauconst,
-                     XX,
-                     PP,
-                     AA,
-                     AAf,
-                     nalts,
-                     sumpxs,
-                     ntasks,
-                     xfr,xto,lfr,lto,
-                     maxspents,
-                     p,N,
-                     vectorise(MU),      // Mean Prior
-                     Lprior,             // VarCov Prior (chol)
-                     stay,               // tracking rejections
-                     tunes,              // i-level tuning parameters
-                     cores);       
+     ec_fast::rwmh_step_fast<true>(
+       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
+       [&tauis, p](int n, double const* th, ec_fast::RespData const& d) {
+         return ec_fast::vdl_sr_e_fast(th, tauis.colptr(n), d, p);
+       });
      
      if(ir>1000){
        //tau
-       draw_taue(ll_olds,
-                tauis,
-                theta_temp,
-                tauconst, 
-                delta,
-                XX, 
-                PP,
-                AA,
-                AAf,
-                nalts,
-                sumpxs,  
-                ntasks,  
-                xfr, xto, lfr,lto,
-                p, N, 
-                cores);
+       ec_fast::draw_vd_tau_fast<true, false>(
+         ll_olds, tauis, theta_temp, nullptr, tauconst, delta, ds, rngs, p, N, cores);
        
        // delta_tau
-       
        drawdelta(delta, tauis, K, N, cores);
-       
-       //update LL
-       // #pragma omp parallel for schedule(static)
-       // for(int n=0; n<N; n++){
-       //   
-       //   ll_olds(n)= 
-       //     vdl_sr_n(theta_temp.col(n),
-       //           tauis.col(n),
-       //           nalts(span(lfr(n),lto(n))),
-       //           sumpxs(span(lfr(n),lto(n))), 
-       //           XX(span(xfr(n),xto(n))), 
-       //           PP(span(xfr(n),xto(n))), 
-       //           AA(span(xfr(n),xto(n)),span::all), 
-       //           AAf(span(xfr(n),xto(n)),span::all), 
-       //           ntasks(n), p );
-       // }
-       
      }
-     // for(int kk=0; kk<K; kk++){
-     //   double tsum=sum(tauis.row(kk));
-     //   delta(kk)=rbeta(1,tsum, N-tsum+1)(0);
-     // }
-     // vec tsums = sum(tauis,1)
-     
-     
      
      // tuning stuff ..................
      tunecounter+=1; // update counter within tune interval
@@ -4066,12 +2767,12 @@ void draw_tau(arma::vec& ll_olds,
        //just for progress output
        currentRR=mean(stay/tunecounter); 
        //tune within tune range
-       if( (ir>=tunestart) & (ir<(tunestart+tunelength))){
+       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
          mh_tuner(tunes,stay/tunecounter);
        }
        
        //reset
-       tunecounter=1;
+       tunecounter=0;
        stay_total+=stay;
        stay.fill(0);
      }
@@ -4256,453 +2957,16 @@ void draw_tau(arma::vec& ll_olds,
  
 
 
-void draw_taui_pr(arma::vec& ll_olds,
-                  imat& tauis,
-                  arma::mat const& theta_temp,
-                  vec const& tau_prs,
-                  imat const& tauconst,
-                  mat const& delta,
-                  vec const& XX, 
-                  vec const& PP,
-                  mat const& AA,
-                  mat const& AAf,
-                  uvec const& nalts,
-                  vec const& sumpxs,  
-                  ivec const& ntasks,  
-                  ivec const& xfr,  
-                  ivec const& xto,  
-                  ivec const& lfr,  
-                  ivec const& lto,
-                  int p, int N, int cores){
-  
-  int K=tauconst.n_rows;
-  
-
-#pragma omp parallel for schedule(static) num_threads(cores)
-  for(int n=0; n<N; n++){
-    double ll0;
-    double ll1;
-    
-    for(int kk=0; kk<K; kk++){
-      
-      
-      if(tauconst(kk,n)==1){
-        
-        if(tauis(kk,n)==1){
-          
-          
-          ll1=ll_olds(n);
-          
-          ivec tauk0=tauis.col(n);
-          tauk0(kk)=0;
-          ll0 = vdl_srpr_n(theta_temp.col(n),
-                        tauk0,
-                        tau_prs(n),
-                        nalts(span(lfr(n),lto(n))),
-                        sumpxs(span(lfr(n),lto(n))), 
-                        XX(span(xfr(n),xto(n))), 
-                        PP(span(xfr(n),xto(n))), 
-                        AA(span(xfr(n),xto(n)),span::all), 
-                        AAf(span(xfr(n),xto(n)),span::all), 
-                        ntasks(n), p );
-        }else{
-          ll0=ll_olds(n);
-          
-          ivec tauk1=tauis.col(n);
-          tauk1(kk)=1;
-          ll1 = vdl_srpr_n(theta_temp.col(n),
-                        tauk1,
-                        tau_prs(n),
-                        nalts(span(lfr(n),lto(n))),
-                        sumpxs(span(lfr(n),lto(n))), 
-                        XX(span(xfr(n),xto(n))), 
-                        PP(span(xfr(n),xto(n))), 
-                        AA(span(xfr(n),xto(n)),span::all), 
-                        AAf(span(xfr(n),xto(n)),span::all), 
-                        ntasks(n), p );
-        }
-        
-        double probsc = (exp(ll1) * (delta(kk))) / 
-          (exp(ll1) * (delta(kk)) + exp(ll0)*(1-delta(kk)  )); 
-        
-        tauis(kk,n)= Rf_rbinom( 1, probsc );
-        
-        if(tauis(kk,n)==1){
-          ll_olds(n)=ll1;
-        }else{
-          ll_olds(n)=ll0;
-        }
-        
-      }      
-    }//k=loop
-  }//nloop
-}
  
- void draw_tauie_pr(arma::vec& ll_olds,
-                   imat& tauis,
-                   arma::mat const& theta_temp,
-                   vec const& tau_prs,
-                   imat const& tauconst,
-                   mat const& delta,
-                   vec const& XX, 
-                   vec const& PP,
-                   mat const& AA,
-                   mat const& AAf,
-                   uvec const& nalts,
-                   vec const& sumpxs,  
-                   ivec const& ntasks,  
-                   ivec const& xfr,  
-                   ivec const& xto,  
-                   ivec const& lfr,  
-                   ivec const& lto,
-                   int p, int N, int cores){
-   
-   int K=tauconst.n_rows;
-   
-
-#pragma omp parallel for schedule(static) num_threads(cores)
-   for(int n=0; n<N; n++){
-     double ll0;
-     double ll1;
-     
-     for(int kk=0; kk<K; kk++){
-       
-       
-       if(tauconst(kk,n)==1){
-         
-         if(tauis(kk,n)==1){
-           
-           
-           ll1=ll_olds(n);
-           
-           ivec tauk0=tauis.col(n);
-           tauk0(kk)=0;
-           ll0 = vdl_srpr_e(theta_temp.col(n),
-                            tauk0,
-                            tau_prs(n),
-                            nalts(span(lfr(n),lto(n))),
-                            sumpxs(span(lfr(n),lto(n))), 
-                            XX(span(xfr(n),xto(n))), 
-                            PP(span(xfr(n),xto(n))), 
-                            AA(span(xfr(n),xto(n)),span::all), 
-                            AAf(span(xfr(n),xto(n)),span::all), 
-                            ntasks(n), p );
-         }else{
-           ll0=ll_olds(n);
-           
-           ivec tauk1=tauis.col(n);
-           tauk1(kk)=1;
-           ll1 = vdl_srpr_e(theta_temp.col(n),
-                            tauk1,
-                            tau_prs(n),
-                            nalts(span(lfr(n),lto(n))),
-                            sumpxs(span(lfr(n),lto(n))), 
-                            XX(span(xfr(n),xto(n))), 
-                            PP(span(xfr(n),xto(n))), 
-                            AA(span(xfr(n),xto(n)),span::all), 
-                            AAf(span(xfr(n),xto(n)),span::all), 
-                            ntasks(n), p );
-         }
-         
-         double probsc = (exp(ll1) * (delta(kk))) / 
-           (exp(ll1) * (delta(kk)) + exp(ll0)*(1-delta(kk)  )); 
-         
-         tauis(kk,n)= Rf_rbinom( 1, probsc );
-         
-         if(tauis(kk,n)==1){
-           ll_olds(n)=ll1;
-         }else{
-           ll_olds(n)=ll0;
-         }
-         
-       }      
-     }//k=loop
-   }//nloop
- }
  
 
 
-void draw_taupr(arma::vec& ll_olds,    // vector of current log-likelihoods
-                arma::vec& lp_olds,       // vectors of lp's, just for tracking 
-                arma::imat const& tauis,
-                arma::mat const& theta_temp,
-                vec& tau_prs,
-                vec const& maxpaids,
-                double const& pr_mean,
-                double const& pr_sd,
-                vec& stay,
-                vec const& pricetune,
-                vec const& XX, 
-                vec const& PP,
-                mat const& AA,
-                mat const& AAf,
-                uvec const& nalts,
-                vec const& sumpxs,  
-                ivec const& ntasks,  
-                ivec const& xfr,  
-                ivec const& xto,  
-                ivec const& lfr,  
-                ivec const& lto,
-                int p, int N, int cores){
-  
-
-#pragma omp parallel for schedule(static) num_threads(cores)
-  for(int n=0; n<N; n++){
-    
-    //candidate
-    double tau_pr_cand = tau_prs(n) + pricetune(n)*randn(1)[0];
-    
-    
-    //check
-    if(tau_pr_cand>log(maxpaids(n))){
-      
-      
-      double llnew = vdl_srpr_n(theta_temp.col(n),
-                             tauis.col(n),
-                             tau_pr_cand,
-                             nalts(span(lfr(n),lto(n))),
-                             sumpxs(span(lfr(n),lto(n))), 
-                             XX(span(xfr(n),xto(n))), 
-                             PP(span(xfr(n),xto(n))), 
-                             AA(span(xfr(n),xto(n)),span::all), 
-                             AAf(span(xfr(n),xto(n)),span::all), 
-                             ntasks(n), p );
-      
-      
-      //A-R
-      double ldiff = 
-        llnew      + log_normpdf(tau_pr_cand, pr_mean, pr_sd ) - 
-        ll_olds(n) - log_normpdf(tau_prs(n) , pr_mean, pr_sd );
-      
-      
-      if(ldiff > log(randu(1)[0])){
-        tau_prs(n)  = tau_pr_cand;
-        ll_olds(n)  = llnew;
-        // lp_olds(n)       = lpnew;
-      }else{
-        stay(n)+=1;
-      }
-    }else{
-      stay(n)+=1;
-    }
-    
-    
-  }//nloop
-}
-
- void draw_taupre(arma::vec& ll_olds,    // vector of current log-likelihoods
-                 arma::vec& lp_olds,       // vectors of lp's, just for tracking 
-                 arma::imat const& tauis,
-                 arma::mat const& theta_temp,
-                 vec& tau_prs,
-                 vec const& maxpaids,
-                 double const& pr_mean,
-                 double const& pr_sd,
-                 vec& stay,
-                 vec const& pricetune,
-                 vec const& XX, 
-                 vec const& PP,
-                 mat const& AA,
-                 mat const& AAf,
-                 uvec const& nalts,
-                 vec const& sumpxs,  
-                 ivec const& ntasks,  
-                 ivec const& xfr,  
-                 ivec const& xto,  
-                 ivec const& lfr,  
-                 ivec const& lto,
-                 int p, int N, int cores){
-   
-
-#pragma omp parallel for schedule(static) num_threads(cores)
-   for(int n=0; n<N; n++){
-     
-     //candidate
-     double tau_pr_cand = tau_prs(n) + pricetune(n)*randn(1)[0];
-     
-     
-     //check
-     if(tau_pr_cand>log(maxpaids(n))){
-       
-       
-       double llnew = vdl_srpr_e(theta_temp.col(n),
-                                 tauis.col(n),
-                                 tau_pr_cand,
-                                 nalts(span(lfr(n),lto(n))),
-                                 sumpxs(span(lfr(n),lto(n))), 
-                                 XX(span(xfr(n),xto(n))), 
-                                 PP(span(xfr(n),xto(n))), 
-                                 AA(span(xfr(n),xto(n)),span::all), 
-                                 AAf(span(xfr(n),xto(n)),span::all), 
-                                 ntasks(n), p );
-       
-       
-       //A-R
-       double ldiff = 
-         llnew      + log_normpdf(tau_pr_cand, pr_mean, pr_sd ) - 
-         ll_olds(n) - log_normpdf(tau_prs(n) , pr_mean, pr_sd );
-       
-       
-       if(ldiff > log(randu(1)[0])){
-         tau_prs(n)  = tau_pr_cand;
-         ll_olds(n)  = llnew;
-         // lp_olds(n)       = lpnew;
-       }else{
-         stay(n)+=1;
-       }
-     }else{
-       stay(n)+=1;
-     }
-     
-     
-   }//nloop
- }
 
 
 
-void draw_vdspr_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
-                     arma::vec& lp_olds,       // vectors of lp's, just for tracking 
-                     arma::mat& theta_temp,    // container of current betas for all i
-                     arma::imat& tauis, 
-                     vec const& tau_prs,
-                     arma::imat const& tauconsts,
-                     vec const& XX,             // data
-                     vec const& PP,
-                     mat const& AA,
-                     mat const& AAf,
-                     uvec const& nalts,
-                     vec const& sumpxs,  
-                     ivec const& ntasks,  
-                     ivec const& xfr,ivec const& xto,  
-                     ivec const& lfr,ivec const& lto,
-                     vec const& maxspents,
-                     int p, int N, 
-                     arma::vec const& mu,  // upper level mean
-                     arma::mat const& L,   // upper level chol(sigma)
-                     arma::vec& stay,      // rejection tracker, used for tuning
-                     arma::vec& tunes,     // i-level tuning parameters
-                     int cores=1){ 
-  
-#pragma omp parallel for schedule(static) num_threads(cores)
-  for(int n=0; n<N; n++){
-    
-    //local variables (thread-safe)
-    double llnew;
-    double lpnew;
-    vec theta_cand = theta_temp.col(n);
-    
-    //lp old draw (with updated mu,L)
-    lp_olds(n) = lndMvnc(theta_temp.col(n), mu, L);
-    
-    //candidate
-    theta_cand+= tunes(n)*(trans(L) * arma::randn(p));
-    
-    if(exp(theta_cand(p-1))>maxspents(n)){
-      
-      //eval
-      llnew = vdl_srpr_n(theta_cand,
-                      tauis.col(n),
-                      tau_prs(n),
-                      nalts(span(lfr(n),lto(n))),
-                      sumpxs(span(lfr(n),lto(n))), 
-                      XX(span(xfr(n),xto(n))), 
-                      PP(span(xfr(n),xto(n))), 
-                      AA(span(xfr(n),xto(n)),span::all), 
-                      AAf(span(xfr(n),xto(n)),span::all), 
-                      ntasks(n), p );
-      
-      lpnew = lndMvnc(theta_cand, mu, L);
-      
-      //A-R
-      double ldiff = llnew + lpnew - ll_olds(n) - lp_olds(n);
-      
-      if(ldiff > log(randu(1)[0])){
-        theta_temp.col(n)= theta_cand;
-        ll_olds(n)       = llnew;
-        lp_olds(n)       = lpnew;
-      }else{
-        stay(n)+=1;
-      }
-      
-    }else{
-      stay(n)+=1;
-    }
-    
-  }
-}
 
 
- void draw_vdspre_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
-                      arma::vec& lp_olds,       // vectors of lp's, just for tracking 
-                      arma::mat& theta_temp,    // container of current betas for all i
-                      arma::imat& tauis, 
-                      vec const& tau_prs,
-                      arma::imat const& tauconsts,
-                      vec const& XX,             // data
-                      vec const& PP,
-                      mat const& AA,
-                      mat const& AAf,
-                      uvec const& nalts,
-                      vec const& sumpxs,  
-                      ivec const& ntasks,  
-                      ivec const& xfr,ivec const& xto,  
-                      ivec const& lfr,ivec const& lto,
-                      vec const& maxspents,
-                      int p, int N, 
-                      arma::vec const& mu,  // upper level mean
-                      arma::mat const& L,   // upper level chol(sigma)
-                      arma::vec& stay,      // rejection tracker, used for tuning
-                      arma::vec& tunes,     // i-level tuning parameters
-                      int cores=1){ 
-   
 
-#pragma omp parallel for schedule(static) num_threads(cores)
-   for(int n=0; n<N; n++){
-     
-     //local variables (thread-safe)
-     double llnew;
-     double lpnew;
-     vec theta_cand = theta_temp.col(n);
-     
-     //lp old draw (with updated mu,L)
-     lp_olds(n) = lndMvnc(theta_temp.col(n), mu, L);
-     
-     //candidate
-     theta_cand+= tunes(n)*(trans(L) * arma::randn(p));
-     
-     if(exp(theta_cand(p-1))>maxspents(n)){
-       
-       //eval
-       llnew = vdl_srpr_e(theta_cand,
-                          tauis.col(n),
-                          tau_prs(n),
-                          nalts(span(lfr(n),lto(n))),
-                          sumpxs(span(lfr(n),lto(n))), 
-                          XX(span(xfr(n),xto(n))), 
-                          PP(span(xfr(n),xto(n))), 
-                          AA(span(xfr(n),xto(n)),span::all), 
-                          AAf(span(xfr(n),xto(n)),span::all), 
-                          ntasks(n), p );
-       
-       lpnew = lndMvnc(theta_cand, mu, L);
-       
-       //A-R
-       double ldiff = llnew + lpnew - ll_olds(n) - lp_olds(n);
-       
-       if(ldiff > log(randu(1)[0])){
-         theta_temp.col(n)= theta_cand;
-         ll_olds(n)       = llnew;
-         lp_olds(n)       = lpnew;
-       }else{
-         stay(n)+=1;
-       }
-       
-     }else{
-       stay(n)+=1;
-     }
-     
-   }
- }
  
  
  
@@ -4730,22 +2994,17 @@ void draw_vdspr_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
                         int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
                         int progressinterval=100, int cores=1){ //report interval
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs, &AAf, true);
+   auto rngs = ec_fast::make_indexed_rngs(N);
+   
    //initialize i-parameters
    arma::mat theta_temp(p,N); // container of current betas for all i
    theta_temp.fill(0);
    
-   vec maxspents(N);
-   vec maxpaids(N);
    for(int n=0; n<N; n++){
-     maxspents(n) = max(sumpxs(span(lfr(n),lto(n))));
-     maxpaids(n) = max(sign(XX(span(xfr(n),xto(n))))%PP(span(xfr(n),xto(n))));
+     theta_temp(p-1, n) = std::log(ds.resp[n].maxspent + 0.01);
    }
-   
-   theta_temp.row(p-1) = trans(log(maxspents+0.01));
-   
-   //no covariates (Z) for now
-   mat Z(N,1);
-   Z.fill(1);
    
    // dimensions ..................
    int Rk=R/keep;
@@ -4757,10 +3016,17 @@ void draw_vdspr_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
    mat MU      = Bbar;
    mat SIGMA   = eye(p,p);  
    mat Lprior  = trimatu(chol(SIGMA));
+   ec_fast::MVNPriorCache prior_cache;
+   prior_cache.update(vectorise(MU), Lprior);
+   ec_fast::ULWork ul_work;
+   ul_work.init(p, N, Bbar);
    imat tauis   = tauconst;
    vec delta(K); delta.fill(0.5);
    
-   vec tau_prs = maxpaids*1.1;
+   vec tau_prs(N);
+   for(int n=0; n<N; n++){
+     tau_prs(n) = (ds.resp[n].maxpaid > 0.0) ? (ds.resp[n].log_maxpaid + 0.1) : 0.0;
+   }
    double pr_mean = mean(tau_prs);
    double pr_sd = 1;
    
@@ -4776,36 +3042,18 @@ void draw_vdspr_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
    pricetunes.fill(.1);
    
    
-   int tunecounter = 1;
+   int tunecounter = 0;
    vec tunes = ones<vec>(N)*steptunestart;
    double currentRR=0;
-   vec currentRRs(N);
    
    
    // initial log likelihood ..................
    vec ll_olds(N);
-   for(int n=0; n<N; n++){
-     
-     ll_olds(n)= vdl_srpr_n(theta_temp.col(n),
-             tauis.col(n),
-             tau_prs(n),
-             nalts(span(lfr(n),lto(n))),
-             sumpxs(span(lfr(n),lto(n))), 
-             XX(span(xfr(n),xto(n))), 
-             PP(span(xfr(n),xto(n))), 
-             AA(span(xfr(n),xto(n)),span::all), 
-             AAf(span(xfr(n),xto(n)),span::all), 
-             ntasks(n), p );
-   }
-   
-   // REprintf("Initial LL:");
-   // Rcout << sum(ll_olds);
-   // REprintf("\n");
-   
-   
    vec lp_olds(N);
+   std::vector<double> work(p);
    for(int n=0; n<N; n++){
-     lp_olds(n)=lndMvnc(theta_temp.col(n),vectorise(MU),Lprior);
+     ll_olds(n) = ec_fast::vdl_srpr_n_fast(theta_temp.colptr(n), tauis.colptr(n), tau_prs(n), ds.resp[n], p);
+     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
    }
    
    // draw storage ..................
@@ -4821,10 +3069,7 @@ void draw_vdspr_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
    mat  tau_pr_draw(N,Rk);
    
    mat  loglikeM = zeros<mat>(N,Rk);
-   
-   
    arma::vec rrate(Rk);
-   mat RRs(N,Rk);
    
 
    // loop ..................    
@@ -4834,114 +3079,38 @@ void draw_vdspr_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
      Rcpp::checkUserInterrupt();
      
      // upper level *********
-     ULreg(trans(theta_temp), 
-           Z,                // upper level covariates if used
-           Bbar,  A, nu, V,  // prior
-           MU,               // outputs (MU, SIGMA, Lprior=chol(SIGMA))
-           SIGMA,
-           Lprior); 
+     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
+     prior_cache.update(vectorise(MU), Lprior);
      
      
      // n loop  *********
      //theta
-     draw_vdspr_RWMH(ll_olds,            // ll for current betas
-                     lp_olds,
-                     theta_temp,          // container of current betas for all i
-                     tauis,
-                     tau_prs,
-                     tauconst,
-                     XX,
-                     PP,
-                     AA,
-                     AAf,
-                     nalts,
-                     sumpxs,
-                     ntasks,
-                     xfr,xto,lfr,lto,
-                     maxspents,
-                     p,N,
-                     vectorise(MU),      // Mean Prior
-                     Lprior,             // VarCov Prior (chol)
-                     stay,               // tracking rejections
-                     tunes,              // i-level tuning parameters
-                     cores);       
+     ec_fast::rwmh_step_fast<true>(
+       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
+       [&tauis, &tau_prs, p](int n, double const* th, ec_fast::RespData const& d) {
+         return ec_fast::vdl_srpr_n_fast(th, tauis.colptr(n), tau_prs(n), d, p);
+       });
      
      if(ir>1000){
        //tau
-       draw_taui_pr(ll_olds,
-                    tauis,
-                    theta_temp,
-                    tau_prs,
-                    tauconst,
-                    delta,
-                    XX, 
-                    PP,
-                    AA,
-                    AAf,
-                    nalts,
-                    sumpxs,  
-                    ntasks,  
-                    xfr, xto, lfr,lto,
-                    p, N, 
-                    cores);
+       ec_fast::draw_vd_tau_fast<false, true>(
+         ll_olds, tauis, theta_temp, &tau_prs, tauconst, delta, ds, rngs, p, N, cores);
        
        // delta_tau
        drawdelta(delta, tauis, K, N, cores);
        
-       
-       //update LL (integreate into draw_tau)
-       // #pragma omp parallel for schedule(static)
-       //       for(int n=0; n<N; n++){
-       //         ll_olds(n)= 
-       //           vdl_srpr_n(theta_temp.col(n),
-       //                   tauis.col(n),
-       //                   tau_prs(n),
-       //                   nalts(span(lfr(n),lto(n))),
-       //                   sumpxs(span(lfr(n),lto(n))), 
-       //                   XX(span(xfr(n),xto(n))), 
-       //                   PP(span(xfr(n),xto(n))), 
-       //                   AA(span(xfr(n),xto(n)),span::all), 
-       //                   AAf(span(xfr(n),xto(n)),span::all), 
-       //                   ntasks(n), p );
-       //       }
-       
        //update price screening
-       draw_taupr(ll_olds,    // vector of current log-likelihoods
-                  lp_olds,       // vectors of lp's, just for tracking
-                  tauis,
-                  theta_temp,
-                  tau_prs,
-                  maxpaids,
-                  pr_mean,
-                  pr_sd,
-                  stay_prscr,
-                  pricetunes,
-                  XX,
-                  PP,
-                  AA,
-                  AAf,
-                  nalts,
-                  sumpxs,
-                  ntasks,
-                  xfr,
-                  xto,
-                  lfr,
-                  lto,
-                  p, N, cores);
+       ec_fast::taupr_step_fast(
+         ll_olds, tau_prs, pr_mean, pr_sd, stay_prscr, pricetunes, ds, rngs, N, cores,
+         [&theta_temp, &tauis, p](int n, double cand_pr, ec_fast::RespData const& d) {
+           return ec_fast::vdl_srpr_n_fast(theta_temp.colptr(n), tauis.colptr(n), cand_pr, d, p);
+         });
        
        //price screening upper level mu_0, nu, alph, bet
        ULnormnorm(pr_mean, pr_sd,
                   tau_prs,
                   0.0, 0.01, 3.0, 3.0);
-       
      }
-     // for(int kk=0; kk<K; kk++){
-     //   double tsum=sum(tauis.row(kk));
-     //   delta(kk)=rbeta(1,tsum, N-tsum+1)(0);
-     // }
-     // vec tsums = sum(tauis,1)
-     
-     
      
      // tuning stuff ..................
      tunecounter+=1; // update counter within tune interval
@@ -4952,15 +3121,18 @@ void draw_vdspr_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
        //just for progress output
        currentRR=mean(stay/tunecounter); 
        //tune within tune range
-       if( (ir>=tunestart) & (ir<(tunestart+tunelength))){
+       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
          mh_tuner(tunes,stay/tunecounter);
-         mh_tuner(pricetunes,stay_prscr/tunecounter);
+         if(ir > 1000 + tuneinterval){
+           mh_tuner(pricetunes,stay_prscr/tunecounter);
+         }
        }
        
        //reset
-       tunecounter=1;
+       tunecounter=0;
        stay_total+=stay;
        stay.fill(0);
+       stay_prscr.fill(0);
      }
      // end of loop
      
@@ -5024,22 +3196,17 @@ void draw_vdspr_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
                           int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
                           int progressinterval=100, int cores=1){ //report interval
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs, &AAf, true);
+   auto rngs = ec_fast::make_indexed_rngs(N);
+   
    //initialize i-parameters
    arma::mat theta_temp(p,N); // container of current betas for all i
    theta_temp.fill(0);
    
-   vec maxspents(N);
-   vec maxpaids(N);
    for(int n=0; n<N; n++){
-     maxspents(n) = max(sumpxs(span(lfr(n),lto(n))));
-     maxpaids(n) = max(sign(XX(span(xfr(n),xto(n))))%PP(span(xfr(n),xto(n))));
+     theta_temp(p-1, n) = std::log(ds.resp[n].maxspent + 0.01);
    }
-   
-   theta_temp.row(p-1) = trans(log(maxspents+0.01));
-   
-   //no covariates (Z) for now
-   mat Z(N,1);
-   Z.fill(1);
    
    // dimensions ..................
    int Rk=R/keep;
@@ -5051,10 +3218,17 @@ void draw_vdspr_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
    mat MU      = Bbar;
    mat SIGMA   = eye(p,p);  
    mat Lprior  = trimatu(chol(SIGMA));
+   ec_fast::MVNPriorCache prior_cache;
+   prior_cache.update(vectorise(MU), Lprior);
+   ec_fast::ULWork ul_work;
+   ul_work.init(p, N, Bbar);
    imat tauis   = tauconst;
    vec delta(K); delta.fill(0.5);
    
-   vec tau_prs = maxpaids*1.1;
+   vec tau_prs(N);
+   for(int n=0; n<N; n++){
+     tau_prs(n) = (ds.resp[n].maxpaid > 0.0) ? (ds.resp[n].log_maxpaid + 0.1) : 0.0;
+   }
    double pr_mean = mean(tau_prs);
    double pr_sd = 1;
    
@@ -5070,36 +3244,18 @@ void draw_vdspr_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
    pricetunes.fill(.1);
    
    
-   int tunecounter = 1;
+   int tunecounter = 0;
    vec tunes = ones<vec>(N)*steptunestart;
    double currentRR=0;
-   vec currentRRs(N);
    
    
    // initial log likelihood ..................
    vec ll_olds(N);
-   for(int n=0; n<N; n++){
-     
-     ll_olds(n)= vdl_srpr_e(theta_temp.col(n),
-             tauis.col(n),
-             tau_prs(n),
-             nalts(span(lfr(n),lto(n))),
-             sumpxs(span(lfr(n),lto(n))), 
-             XX(span(xfr(n),xto(n))), 
-             PP(span(xfr(n),xto(n))), 
-             AA(span(xfr(n),xto(n)),span::all), 
-             AAf(span(xfr(n),xto(n)),span::all), 
-             ntasks(n), p );
-   }
-   
-   // REprintf("Initial LL:");
-   // Rcout << sum(ll_olds);
-   // REprintf("\n");
-   
-   
    vec lp_olds(N);
+   std::vector<double> work(p);
    for(int n=0; n<N; n++){
-     lp_olds(n)=lndMvnc(theta_temp.col(n),vectorise(MU),Lprior);
+     ll_olds(n) = ec_fast::vdl_srpr_e_fast(theta_temp.colptr(n), tauis.colptr(n), tau_prs(n), ds.resp[n], p);
+     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
    }
    
    // draw storage ..................
@@ -5115,10 +3271,7 @@ void draw_vdspr_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
    mat  tau_pr_draw(N,Rk);
    
    mat  loglikeM = zeros<mat>(N,Rk);
-   
-   
    arma::vec rrate(Rk);
-   mat RRs(N,Rk);
    
 
    // loop ..................    
@@ -5128,114 +3281,38 @@ void draw_vdspr_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
      Rcpp::checkUserInterrupt();
      
      // upper level *********
-     ULreg(trans(theta_temp), 
-           Z,                // upper level covariates if used
-           Bbar,  A, nu, V,  // prior
-           MU,               // outputs (MU, SIGMA, Lprior=chol(SIGMA))
-           SIGMA,
-           Lprior); 
+     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
+     prior_cache.update(vectorise(MU), Lprior);
      
      
      // n loop  *********
      //theta
-     draw_vdspre_RWMH(ll_olds,            // ll for current betas
-                     lp_olds,
-                     theta_temp,          // container of current betas for all i
-                     tauis,
-                     tau_prs,
-                     tauconst,
-                     XX,
-                     PP,
-                     AA,
-                     AAf,
-                     nalts,
-                     sumpxs,
-                     ntasks,
-                     xfr,xto,lfr,lto,
-                     maxspents,
-                     p,N,
-                     vectorise(MU),      // Mean Prior
-                     Lprior,             // VarCov Prior (chol)
-                     stay,               // tracking rejections
-                     tunes,              // i-level tuning parameters
-                     cores);       
+     ec_fast::rwmh_step_fast<true>(
+       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
+       [&tauis, &tau_prs, p](int n, double const* th, ec_fast::RespData const& d) {
+         return ec_fast::vdl_srpr_e_fast(th, tauis.colptr(n), tau_prs(n), d, p);
+       });
      
      if(ir>1000){
        //tau
-       draw_tauie_pr(ll_olds,
-                    tauis,
-                    theta_temp,
-                    tau_prs,
-                    tauconst,
-                    delta,
-                    XX, 
-                    PP,
-                    AA,
-                    AAf,
-                    nalts,
-                    sumpxs,  
-                    ntasks,  
-                    xfr, xto, lfr,lto,
-                    p, N, 
-                    cores);
+       ec_fast::draw_vd_tau_fast<true, true>(
+         ll_olds, tauis, theta_temp, &tau_prs, tauconst, delta, ds, rngs, p, N, cores);
        
        // delta_tau
        drawdelta(delta, tauis, K, N, cores);
        
-       
-       //update LL (integreate into draw_tau)
-       // #pragma omp parallel for schedule(static)
-       //       for(int n=0; n<N; n++){
-       //         ll_olds(n)= 
-       //           vdl_srpr_n(theta_temp.col(n),
-       //                   tauis.col(n),
-       //                   tau_prs(n),
-       //                   nalts(span(lfr(n),lto(n))),
-       //                   sumpxs(span(lfr(n),lto(n))), 
-       //                   XX(span(xfr(n),xto(n))), 
-       //                   PP(span(xfr(n),xto(n))), 
-       //                   AA(span(xfr(n),xto(n)),span::all), 
-       //                   AAf(span(xfr(n),xto(n)),span::all), 
-       //                   ntasks(n), p );
-       //       }
-       
        //update price screening
-       draw_taupre(ll_olds,    // vector of current log-likelihoods
-                  lp_olds,       // vectors of lp's, just for tracking
-                  tauis,
-                  theta_temp,
-                  tau_prs,
-                  maxpaids,
-                  pr_mean,
-                  pr_sd,
-                  stay_prscr,
-                  pricetunes,
-                  XX,
-                  PP,
-                  AA,
-                  AAf,
-                  nalts,
-                  sumpxs,
-                  ntasks,
-                  xfr,
-                  xto,
-                  lfr,
-                  lto,
-                  p, N, cores);
+       ec_fast::taupr_step_fast(
+         ll_olds, tau_prs, pr_mean, pr_sd, stay_prscr, pricetunes, ds, rngs, N, cores,
+         [&theta_temp, &tauis, p](int n, double cand_pr, ec_fast::RespData const& d) {
+           return ec_fast::vdl_srpr_e_fast(theta_temp.colptr(n), tauis.colptr(n), cand_pr, d, p);
+         });
        
        //price screening upper level mu_0, nu, alph, bet
        ULnormnorm(pr_mean, pr_sd,
                   tau_prs,
                   0.0, 0.01, 3.0, 3.0);
-       
      }
-     // for(int kk=0; kk<K; kk++){
-     //   double tsum=sum(tauis.row(kk));
-     //   delta(kk)=rbeta(1,tsum, N-tsum+1)(0);
-     // }
-     // vec tsums = sum(tauis,1)
-     
-     
      
      // tuning stuff ..................
      tunecounter+=1; // update counter within tune interval
@@ -5246,15 +3323,18 @@ void draw_vdspr_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
        //just for progress output
        currentRR=mean(stay/tunecounter); 
        //tune within tune range
-       if( (ir>=tunestart) & (ir<(tunestart+tunelength))){
+       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
          mh_tuner(tunes,stay/tunecounter);
-         mh_tuner(pricetunes,stay_prscr/tunecounter);
+         if(ir > 1000 + tuneinterval){
+           mh_tuner(pricetunes,stay_prscr/tunecounter);
+         }
        }
        
        //reset
-       tunecounter=1;
+       tunecounter=0;
        stay_total+=stay;
        stay.fill(0);
+       stay_prscr.fill(0);
      }
      // end of loop
      
@@ -5317,21 +3397,12 @@ void draw_vdspr_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
               ivec const& lto,
               int p, int N, int cores=1){
    
-
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs, &AAf, true);
    vec ll_olds(N);
-#pragma omp parallel for schedule(static) num_threads(cores)
+#pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
    for(int n=0; n<N; n++){
-     ll_olds(n)= vdl_srpr_n(
-       Theta.col(n),
-       tauis.col(n),
-       tau_prs(n),
-       nalts(span(lfr(n),lto(n))),
-       sumpxs(span(lfr(n),lto(n))), 
-       XX(span(xfr(n),xto(n))), 
-       PP(span(xfr(n),xto(n))), 
-       AA(span(xfr(n),xto(n)),span::all), 
-       AAf(span(xfr(n),xto(n)),span::all), 
-       ntasks(n), p);
+     ll_olds(n) = ec_fast::vdl_srpr_n_fast(Theta.colptr(n), tauis.colptr(n), tau_prs(n), ds.resp[n], p);
    }
    
    return(ll_olds);
@@ -5355,24 +3426,20 @@ void draw_vdspr_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
                ivec const& lto,
                int p, int N, int cores=1){
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs, &AAf, true);
    int R = THETAS.n_slices;
-   mat ll_olds(N,R+1);
+   mat ll_olds(N, R);
    
    for(int r=0; r<R; r++){
      Rcpp::checkUserInterrupt();
-     ll_olds.col(r)= 
-       vdsrprLL(THETAS.slice(r),
-                TAUIS.slice(r),
-                TAU_PR.col(r),
-                XX, 
-                PP,
-                AA,
-                AAf,
-                nalts,
-                sumpxs,  
-                ntasks,  
-                xfr, xto, lfr, lto,
-                p, N, cores);
+     mat const& Th = THETAS.slice(r);
+     imat const& Ta = TAUIS.slice(r);
+     double const* tp = TAU_PR.colptr(r);
+#pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
+     for(int n=0; n<N; n++){
+       ll_olds(n, r) = ec_fast::vdl_srpr_n_fast(Th.colptr(n), Ta.colptr(n), tp[n], ds.resp[n], p);
+     }
    }
    
    return(ll_olds);
@@ -5396,21 +3463,12 @@ void draw_vdspr_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
               ivec const& lto,
               int p, int N, int cores=1){
    
-
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs, &AAf, true);
    vec ll_olds(N);
-#pragma omp parallel for schedule(static) num_threads(cores)
+#pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
    for(int n=0; n<N; n++){
-     ll_olds(n)= vdl_srpr_e(
-       Theta.col(n),
-       tauis.col(n),
-       tau_prs(n),
-       nalts(span(lfr(n),lto(n))),
-       sumpxs(span(lfr(n),lto(n))), 
-       XX(span(xfr(n),xto(n))), 
-       PP(span(xfr(n),xto(n))), 
-       AA(span(xfr(n),xto(n)),span::all), 
-       AAf(span(xfr(n),xto(n)),span::all), 
-       ntasks(n), p);
+     ll_olds(n) = ec_fast::vdl_srpr_e_fast(Theta.colptr(n), tauis.colptr(n), tau_prs(n), ds.resp[n], p);
    }
    
    return(ll_olds);
@@ -5434,24 +3492,20 @@ void draw_vdspr_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
                ivec const& lto,
                int p, int N, int cores=1){
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs, &AAf, true);
    int R = THETAS.n_slices;
-   mat ll_olds(N,R+1);
+   mat ll_olds(N, R);
    
    for(int r=0; r<R; r++){
      Rcpp::checkUserInterrupt();
-     ll_olds.col(r)= 
-       vdsrpreLL(THETAS.slice(r),
-                TAUIS.slice(r),
-                TAU_PR.col(r),
-                XX, 
-                PP,
-                AA,
-                AAf,
-                nalts,
-                sumpxs,  
-                ntasks,  
-                xfr, xto, lfr, lto,
-                p, N, cores);
+     mat const& Th = THETAS.slice(r);
+     imat const& Ta = TAUIS.slice(r);
+     double const* tp = TAU_PR.colptr(r);
+#pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
+     for(int n=0; n<N; n++){
+       ll_olds(n, r) = ec_fast::vdl_srpr_e_fast(Th.colptr(n), Ta.colptr(n), tp[n], ds.resp[n], p);
+     }
    }
    
    return(ll_olds);
@@ -5535,70 +3589,6 @@ void draw_vdspr_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
 
 
 //i-level draws RWMH
-void draw_vdl_ss_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
-                      arma::vec& lp_olds,       // vectors of lp's, just for tracking 
-                      arma::mat& theta_temp,    // container of current betas for all i
-                      vec const& XX,             // data
-                      vec const& PP,
-                      mat const& AA,
-                      uvec const& nalts,
-                      vec const& sumpxs,  
-                      ivec const& ntasks,  
-                      ivec const& xfr,ivec const& xto,  
-                      ivec const& lfr,ivec const& lto,
-                      vec const& maxspents,
-                      int p, int N, 
-                      arma::vec const& mu,  // upper level mean
-                      arma::mat const& L,   // upper level chol(sigma)
-                      arma::vec& stay,      // rejection tracker, used for tuning
-                      arma::vec& tunes,     // i-level tuning parameters
-                      int cores=1){ 
-  
-
-#pragma omp parallel for schedule(static) num_threads(cores)
-  for(int n=0; n<N; n++){
-    
-    //local variables (thread-safe)
-    double llnew;
-    double lpnew;
-    vec theta_cand = theta_temp.col(n);
-    
-    //lp old draw (with updated mu,L)
-    lp_olds(n) = lndMvnc(theta_temp.col(n), mu, L);
-    
-    //candidate
-    theta_cand+= tunes(n)*(trans(L) * arma::randn(p));
-    
-    if(exp(theta_cand(p-1))>maxspents(n)){
-      
-      //eval
-      llnew = vdl_ss(theta_cand,
-                     nalts(span(lfr(n),lto(n))),
-                     sumpxs(span(lfr(n),lto(n))), 
-                     XX(span(xfr(n),xto(n))), 
-                     PP(span(xfr(n),xto(n))), 
-                     AA(span(xfr(n),xto(n)),span::all), 
-                     ntasks(n), p );
-      
-      lpnew = lndMvnc(theta_cand, mu, L);
-      
-      //A-R
-      double ldiff = llnew + lpnew - ll_olds(n) - lp_olds(n);
-      
-      if(ldiff > log(randu(1)[0])){
-        theta_temp.col(n)= theta_cand;
-        ll_olds(n)       = llnew;
-        lp_olds(n)       = lpnew;
-      }else{
-        stay(n)+=1;
-      }
-      
-    }else{
-      stay(n)+=1;
-    }
-    
-  }
-}
 
 
 
@@ -5619,21 +3609,18 @@ void draw_vdl_ss_RWMH(arma::vec& ll_olds,    // vector of current log-likelihood
                        int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
                        int progressinterval=100, int cores=1){ //report interval
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs);
+   auto rngs = ec_fast::make_indexed_rngs(N);
+   
    //initialize i-parameters
    arma::mat theta_temp(p,N); // container of current betas for all i
    theta_temp.fill(0);
    
-   vec maxspents(N);
    for(int n=0; n<N; n++){
-     maxspents(n) = max(sumpxs(span(lfr(n),lto(n))));
+     theta_temp(p-1, n) = std::log(ds.resp[n].maxspent + 0.01);
    }
-   
-   theta_temp.row(p-1) = trans(log(maxspents+0.01));
    theta_temp.row(p-4) += -3;
-   
-   //no covariates (Z) for now
-   mat Z(N,1);
-   Z.fill(1);
    
    // dimensions ..................
    int Rk=R/keep;
@@ -5644,6 +3631,10 @@ void draw_vdl_ss_RWMH(arma::vec& ll_olds,    // vector of current log-likelihood
    mat MU      = Bbar;
    mat SIGMA   = eye(p,p);  
    mat Lprior  = trimatu(chol(SIGMA));
+   ec_fast::MVNPriorCache prior_cache;
+   prior_cache.update(vectorise(MU), Lprior);
+   ec_fast::ULWork ul_work;
+   ul_work.init(p, N, Bbar);
    
    // tuning ..................
    arma::vec stay(N);
@@ -5651,31 +3642,17 @@ void draw_vdl_ss_RWMH(arma::vec& ll_olds,    // vector of current log-likelihood
    stay.fill(0);
    stay_total.fill(0);
    
-   int tunecounter = 1;
+   int tunecounter = 0;
    vec tunes = ones<vec>(N)*steptunestart;
    double currentRR=0;
-   vec currentRRs(N);
    
    // initial log likelihood ..................
    vec ll_olds(N);
-   for(int n=0; n<N; n++){
-     
-     ll_olds(n)= vdl_ss(theta_temp.col(n),
-             nalts(span(lfr(n),lto(n))),
-             sumpxs(span(lfr(n),lto(n))), 
-             XX(span(xfr(n),xto(n))), 
-             PP(span(xfr(n),xto(n))), 
-             AA(span(xfr(n),xto(n)),span::all), 
-             ntasks(n), p );
-   }
-   // REprintf("Initial LL:");
-   // Rcout << sum(ll_olds);
-   // REprintf("\n");
-   
-   
    vec lp_olds(N);
+   std::vector<double> work(p);
    for(int n=0; n<N; n++){
-     lp_olds(n)=lndMvnc(theta_temp.col(n),vectorise(MU),Lprior);
+     ll_olds(n) = ec_fast::vdl_ss_fast(theta_temp.colptr(n), ds.resp[n], p);
+     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
    }
    
    // draw storage ..................
@@ -5686,7 +3663,6 @@ void draw_vdl_ss_RWMH(arma::vec& ll_olds,    // vector of current log-likelihood
    vec  logpost = zeros<vec>(Rk);
    mat  MUDraw(Rk,p*m);  
    arma::vec rrate(Rk);
-   mat RRs(N,Rk);
    
    // loop ..................    
    startMcmcTimer();
@@ -5695,31 +3671,15 @@ void draw_vdl_ss_RWMH(arma::vec& ll_olds,    // vector of current log-likelihood
      Rcpp::checkUserInterrupt();
      
      // upper level *********
-     ULreg(trans(theta_temp), 
-           Z,                // upper level covariates if used
-           Bbar,  A, nu, V,  // prior
-           MU,               // outputs (MU, SIGMA, Lprior=chol(SIGMA))
-           SIGMA,
-           Lprior); 
+     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
+     prior_cache.update(vectorise(MU), Lprior);
      
      // n loop  *********
-     draw_vdl_ss_RWMH(ll_olds,            // ll for current betas
-                      lp_olds,
-                      theta_temp,          // container of current betas for all i
-                      XX,
-                      PP,
-                      AA,
-                      nalts,
-                      sumpxs,
-                      ntasks,
-                      xfr,xto,lfr,lto,
-                      maxspents,
-                      p,N,
-                      vectorise(MU),      // Mean Prior
-                      Lprior,             // VarCov Prior (chol)
-                      stay,               // tracking rejections
-                      tunes,              // i-level tuning parameters
-                      cores);       
+     ec_fast::rwmh_step_fast<true>(
+       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
+       [p](int /*n*/, double const* th, ec_fast::RespData const& d) {
+         return ec_fast::vdl_ss_fast(th, d, p);
+       });
      
      // tuning stuff ..................
      tunecounter+=1; // update counter within tune interval
@@ -5730,12 +3690,12 @@ void draw_vdl_ss_RWMH(arma::vec& ll_olds,    // vector of current log-likelihood
        //just for progress output
        currentRR=mean(stay/tunecounter); 
        //tune within tune range
-       if( (ir>=tunestart) & (ir<(tunestart+tunelength))){
+       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
          mh_tuner(tunes,stay/tunecounter);
        }
        
        //reset
-       tunecounter=1;
+       tunecounter=0;
        stay_total+=stay;
        stay.fill(0);
      }
@@ -5824,7 +3784,7 @@ void draw_vdl_ss_RWMH(arma::vec& ll_olds,    // vector of current log-likelihood
          double lngx1 = log(gamma*x+1);
          //ll+=(log_normpdf((-ab+log(p)+lngx1-log(osg)+log(xi*nalt+1))/sigma)-log(sigma));
          
-         double gt = -ab+log(p)+lngx1-log(osg)+log(xi*nalt+1+tau*(nalt^2));
+         double gt = -ab+log(p)+lngx1-log(osg)+log(xi*nalt+1+tau*(nalt*nalt));
          
          // double gt = -ab+log(p)+lngx1-log(osg)+
          //   log(xi*pow(nalt,tau)+1);
@@ -5844,7 +3804,7 @@ void draw_vdl_ss_RWMH(arma::vec& ll_olds,    // vector of current log-likelihood
          //corner
          // ll+=log(normcdf((-ab+log(p)+log(gamma*x+1)-log(osg))/sigma));
          
-         double gt = -ab+log(p)-log(osg)+log(xi*nalt+1+tau*(nalt^2) );
+         double gt = -ab+log(p)-log(osg)+log(xi*nalt+1+tau*(nalt*nalt) );
          ll+=-exp(-gt/sigma);
          
          //screening
@@ -5861,70 +3821,6 @@ void draw_vdl_ss_RWMH(arma::vec& ll_olds,    // vector of current log-likelihood
 
 
 //i-level draws RWMH
-void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoods
-                       arma::vec& lp_olds,       // vectors of lp's, just for tracking 
-                       arma::mat& theta_temp,    // container of current betas for all i
-                       vec const& XX,             // data
-                       vec const& PP,
-                       mat const& AA,
-                       uvec const& nalts,
-                       vec const& sumpxs,  
-                       ivec const& ntasks,  
-                       ivec const& xfr,ivec const& xto,  
-                       ivec const& lfr,ivec const& lto,
-                       vec const& maxspents,
-                       int p, int N, 
-                       arma::vec const& mu,  // upper level mean
-                       arma::mat const& L,   // upper level chol(sigma)
-                       arma::vec& stay,      // rejection tracker, used for tuning
-                       arma::vec& tunes,     // i-level tuning parameters
-                       int cores=1){ 
-  
-
-#pragma omp parallel for schedule(static) num_threads(cores)
-  for(int n=0; n<N; n++){
-    
-    //local variables (thread-safe)
-    double llnew;
-    double lpnew;
-    vec theta_cand = theta_temp.col(n);
-    
-    //lp old draw (with updated mu,L)
-    lp_olds(n) = lndMvnc(theta_temp.col(n), mu, L);
-    
-    //candidate
-    theta_cand+= tunes(n)*(trans(L) * arma::randn(p));
-    
-    if(exp(theta_cand(p-1))>maxspents(n)){
-      
-      //eval
-      llnew = vdl_ssQ(theta_cand,
-                      nalts(span(lfr(n),lto(n))),
-                      sumpxs(span(lfr(n),lto(n))), 
-                      XX(span(xfr(n),xto(n))), 
-                      PP(span(xfr(n),xto(n))), 
-                      AA(span(xfr(n),xto(n)),span::all), 
-                      ntasks(n), p );
-      
-      lpnew = lndMvnc(theta_cand, mu, L);
-      
-      //A-R
-      double ldiff = llnew + lpnew - ll_olds(n) - lp_olds(n);
-      
-      if(ldiff > log(randu(1)[0])){
-        theta_temp.col(n)= theta_cand;
-        ll_olds(n)       = llnew;
-        lp_olds(n)       = lpnew;
-      }else{
-        stay(n)+=1;
-      }
-      
-    }else{
-      stay(n)+=1;
-    }
-    
-  }
-}
 
 
 
@@ -5945,21 +3841,18 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
                         int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
                         int progressinterval=100, int cores=1){ //report interval
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs);
+   auto rngs = ec_fast::make_indexed_rngs(N);
+   
    //initialize i-parameters
    arma::mat theta_temp(p,N); // container of current betas for all i
    theta_temp.fill(0);
    
-   vec maxspents(N);
    for(int n=0; n<N; n++){
-     maxspents(n) = max(sumpxs(span(lfr(n),lto(n))));
+     theta_temp(p-1, n) = std::log(ds.resp[n].maxspent + 0.01);
    }
-   
-   theta_temp.row(p-1) = trans(log(maxspents+0.01));
    theta_temp.row(p-4) += -6;
-   
-   //no covariates (Z) for now
-   mat Z(N,1);
-   Z.fill(1);
    
    // dimensions ..................
    int Rk=R/keep;
@@ -5970,6 +3863,10 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
    mat MU      = Bbar;
    mat SIGMA   = eye(p,p);  
    mat Lprior  = trimatu(chol(SIGMA));
+   ec_fast::MVNPriorCache prior_cache;
+   prior_cache.update(vectorise(MU), Lprior);
+   ec_fast::ULWork ul_work;
+   ul_work.init(p, N, Bbar);
    
    // tuning ..................
    arma::vec stay(N);
@@ -5977,32 +3874,17 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
    stay.fill(0);
    stay_total.fill(0);
    
-   int tunecounter = 1;
+   int tunecounter = 0;
    vec tunes = ones<vec>(N)*steptunestart;
    double currentRR=0;
-   vec currentRRs(N);
    
    // initial log likelihood ..................
    vec ll_olds(N);
-   for(int n=0; n<N; n++){
-     
-     ll_olds(n)= 
-       vdl_ssQ(theta_temp.col(n),
-               nalts(span(lfr(n),lto(n))),
-               sumpxs(span(lfr(n),lto(n))), 
-               XX(span(xfr(n),xto(n))), 
-               PP(span(xfr(n),xto(n))), 
-               AA(span(xfr(n),xto(n)),span::all), 
-               ntasks(n), p );
-   }
-   // REprintf("Initial LL:");
-   // Rcout << sum(ll_olds);
-   // REprintf("\n");
-   
-   
    vec lp_olds(N);
+   std::vector<double> work(p);
    for(int n=0; n<N; n++){
-     lp_olds(n)=lndMvnc(theta_temp.col(n),vectorise(MU),Lprior);
+     ll_olds(n) = ec_fast::vdl_ssQ_fast(theta_temp.colptr(n), ds.resp[n], p);
+     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
    }
    
    // draw storage ..................
@@ -6013,7 +3895,6 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
    vec  logpost = zeros<vec>(Rk);
    mat  MUDraw(Rk,p*m);  
    arma::vec rrate(Rk);
-   mat RRs(N,Rk);
    
    // loop ..................    
    startMcmcTimer();
@@ -6022,31 +3903,15 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
      Rcpp::checkUserInterrupt();
      
      // upper level *********
-     ULreg(trans(theta_temp), 
-           Z,                // upper level covariates if used
-           Bbar,  A, nu, V,  // prior
-           MU,               // outputs (MU, SIGMA, Lprior=chol(SIGMA))
-           SIGMA,
-           Lprior); 
+     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
+     prior_cache.update(vectorise(MU), Lprior);
      
      // n loop  *********
-     draw_vdl_ssQ_RWMH(ll_olds,            // ll for current betas
-                       lp_olds,
-                       theta_temp,          // container of current betas for all i
-                       XX,
-                       PP,
-                       AA,
-                       nalts,
-                       sumpxs,
-                       ntasks,
-                       xfr,xto,lfr,lto,
-                       maxspents,
-                       p,N,
-                       vectorise(MU),      // Mean Prior
-                       Lprior,             // VarCov Prior (chol)
-                       stay,               // tracking rejections
-                       tunes,              // i-level tuning parameters
-                       cores);       
+     ec_fast::rwmh_step_fast<true>(
+       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
+       [p](int /*n*/, double const* th, ec_fast::RespData const& d) {
+         return ec_fast::vdl_ssQ_fast(th, d, p);
+       });
      
      // tuning stuff ..................
      tunecounter+=1; // update counter within tune interval
@@ -6057,12 +3922,12 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
        //just for progress output
        currentRR=mean(stay/tunecounter); 
        //tune within tune range
-       if( (ir>=tunestart) & (ir<(tunestart+tunelength))){
+       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
          mh_tuner(tunes,stay/tunecounter);
        }
        
        //reset
-       tunecounter=1;
+       tunecounter=0;
        stay_total+=stay;
        stay.fill(0);
      }
@@ -6118,17 +3983,12 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
              ivec const& lto,
              int p, int N, int cores=1){
    
-
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs);
    vec ll_olds(N);
-#pragma omp parallel for schedule(static) num_threads(cores)
+#pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
    for(int n=0; n<N; n++){
-     ll_olds(n)= vdl_ss(Theta.col(n),
-             nalts(span(lfr(n),lto(n))),
-             sumpxs(span(lfr(n),lto(n))), 
-             XX(span(xfr(n),xto(n))), 
-             PP(span(xfr(n),xto(n))), 
-             AA(span(xfr(n),xto(n)),span::all), 
-             ntasks(n), p);
+     ll_olds(n) = ec_fast::vdl_ss_fast(Theta.colptr(n), ds.resp[n], p);
    }
    
    return(ll_olds);
@@ -6149,25 +4009,18 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
               ivec const& lto,
               int p, int N, int cores=1){
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs);
    int R = THETAS.n_slices;
-   mat ll_olds(N,R+1);
+   mat ll_olds(N, R);
    
    for(int r=0; r<R; r++){
      Rcpp::checkUserInterrupt();
-     ll_olds.col(r)= 
-       vdss_LL(THETAS.slice(r),
-               XX, 
-               PP,
-               AA,
-               nalts,
-               sumpxs,  
-               ntasks,  
-               xfr,  
-               xto,  
-               lfr,  
-               lto,
-               p,
-               N, cores);
+     mat const& Th = THETAS.slice(r);
+#pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
+     for(int n=0; n<N; n++){
+       ll_olds(n, r) = ec_fast::vdl_ss_fast(Th.colptr(n), ds.resp[n], p);
+     }
    }
    
    return(ll_olds);
@@ -6259,6 +4112,8 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
    
    //output init
    arma::field<arma::vec>XdL(xdim);
+   auto rngs = ec_fast::make_indexed_rngs(R);
+   const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -6282,10 +4137,12 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
        mat demcontainer(nalt,R, fill::zeros);
        
        arma::vec prcs= PP(span(xpick,xpick+nalt-1));
+       arma::mat Atask = AA(span(xpick,xpick+nalt-1),span::all);
        
        //draw-level
-#pragma omp parallel for schedule(static) num_threads(cores)
+#pragma omp parallel for schedule(static) num_threads(nthreads)
        for (int ir = 0; ir <R; ++ir){
+         auto& rng = rngs[ir];
          
          //paras
          arma::vec theta = thetaDraw.slice(ir).col(n);
@@ -6295,15 +4152,12 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
          double E        = exp(theta(p-1));
          
          //compute psi
-         //arma::vec psi = exp(AA(span(xpick,xpick+nalt-1),span::all)*beta +sigma*randn(nalt)); 
-         arma::vec psi = exp(AA(span(xpick,xpick+nalt-1),span::all)*beta +
-           revd0(nalt, sigma)); 
+         arma::vec psi = exp(Atask*beta + rng.revd0_vec(nalt, sigma)); 
          
          //find opt demand
          arma::vec dem = vd_demand(psi, gamma, E, prcs);
          
          demcontainer.col(ir)=dem;
-         //Xd(span(xpick,xpick+nalt-1),ir)   = dem;
        }
        
        for(int k=0; k<nalt; k++){
@@ -6346,6 +4200,8 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
    
    //output init
    arma::field<arma::vec>XdL(xdim);
+   auto rngs = ec_fast::make_indexed_rngs(R);
+   const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -6368,10 +4224,12 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
        mat demcontainer(nalt,R, fill::zeros);
        
        arma::vec prcs= PP(span(xpick,xpick+nalt-1));
+       arma::mat Atask = AA(span(xpick,xpick+nalt-1),span::all);
        
        //draw-level
-#pragma omp parallel for schedule(static) num_threads(cores)
+#pragma omp parallel for schedule(static) num_threads(nthreads)
        for (int ir = 0; ir <R; ++ir){
+         auto& rng = rngs[ir];
          
          //paras
          arma::vec theta = thetaDraw.slice(ir).col(n);
@@ -6381,8 +4239,7 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
          double sigma    = exp(theta(p-3));
          
          //compute psi
-         arma::vec psi = exp(AA(span(xpick,xpick+nalt-1),span::all)*beta +
-           sigma*randn(nalt)); 
+         arma::vec psi = exp(Atask*beta + sigma*rng.randn_vec(nalt)); 
          
          //find opt demand
          arma::vec dem = vd_demand(psi, gamma, E, prcs);
@@ -6515,6 +4372,8 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
    
    //output init
    arma::field<arma::vec>XdL(xdim);
+   auto rngs = ec_fast::make_indexed_rngs(R);
+   const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -6537,10 +4396,13 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
        mat demcontainer(nalt,R, fill::zeros);
        
        arma::vec prcs= PP(span(xpick,xpick+nalt-1));
+       arma::mat Atask = AA(span(xpick,xpick+nalt-1),span::all);
+       arma::mat Aftask = AAf(span(xpick,xpick+nalt-1),span::all);
        
        //draw-level
-#pragma omp parallel for schedule(static) num_threads(cores)
+#pragma omp parallel for schedule(static) num_threads(nthreads)
        for (int ir = 0; ir <R; ++ir){
+         auto& rng = rngs[ir];
          
          //paras
          arma::vec theta = thetaDraw.slice(ir).col(n);
@@ -6551,11 +4413,10 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
          arma::vec taui  = tauDraw.slice(ir).col(n);
          
          //compute psi
-         arma::vec psi = exp(AA(span(xpick,xpick+nalt-1),span::all)*beta +
-           sigma*randn(nalt)); 
+         arma::vec psi = exp(Atask*beta + sigma*rng.randn_vec(nalt)); 
          
          //screen
-         psi.elem(find((AAf(span(xpick,xpick+nalt-1),span::all)*taui)>0.01))*=0;
+         psi.elem(find((Aftask*taui)>0.01))*=0;
          
          //find opt demand
          arma::vec dem = vd_demand(psi, gamma, E, prcs);
@@ -6602,6 +4463,8 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
    
    //output init
    arma::field<arma::vec>XdL(xdim);
+   auto rngs = ec_fast::make_indexed_rngs(R);
+   const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -6624,10 +4487,13 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
        mat demcontainer(nalt,R, fill::zeros);
        
        arma::vec prcs= PP(span(xpick,xpick+nalt-1));
+       arma::mat Atask = AA(span(xpick,xpick+nalt-1),span::all);
+       arma::mat Aftask = AAf(span(xpick,xpick+nalt-1),span::all);
        
        //draw-level
-#pragma omp parallel for schedule(static) num_threads(cores)
+#pragma omp parallel for schedule(static) num_threads(nthreads)
        for (int ir = 0; ir <R; ++ir){
+         auto& rng = rngs[ir];
          
          //paras
          arma::vec theta = thetaDraw.slice(ir).col(n);
@@ -6638,11 +4504,10 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
          arma::vec taui  = tauDraw.slice(ir).col(n);
          
          //compute psi
-         arma::vec psi = exp(AA(span(xpick,xpick+nalt-1),span::all)*beta +
-           revd0(nalt, sigma)); 
+         arma::vec psi = exp(Atask*beta + rng.revd0_vec(nalt, sigma)); 
          
          //screen
-         psi.elem(find((AAf(span(xpick,xpick+nalt-1),span::all)*taui)>0.01))*=0;
+         psi.elem(find((Aftask*taui)>0.01))*=0;
          
          //find opt demand
          arma::vec dem = vd_demand(psi, gamma, E, prcs);
@@ -6776,6 +4641,8 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
    
    //output init
    arma::field<arma::vec>XdL(xdim);
+   auto rngs = ec_fast::make_indexed_rngs(R);
+   const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -6798,10 +4665,13 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
        mat demcontainer(nalt,R, fill::zeros);
        
        arma::vec prcs= PP(span(xpick,xpick+nalt-1));
+       arma::mat Atask = AA(span(xpick,xpick+nalt-1),span::all);
+       arma::mat Aftask = AAf(span(xpick,xpick+nalt-1),span::all);
        
        //draw-level
-#pragma omp parallel for schedule(static) num_threads(cores)
+#pragma omp parallel for schedule(static) num_threads(nthreads)
        for (int ir = 0; ir <R; ++ir){
+         auto& rng = rngs[ir];
          
          //paras
          arma::vec theta = thetaDraw.slice(ir).col(n);
@@ -6812,11 +4682,10 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
          arma::vec taui  = tauDraw.slice(ir).col(n);
          
          //compute psi
-         arma::vec psi = exp(AA(span(xpick,xpick+nalt-1),span::all)*beta +
-           sigma*randn(nalt)); 
+         arma::vec psi = exp(Atask*beta + sigma*rng.randn_vec(nalt)); 
          
          //screen
-         psi.elem(find((AAf(span(xpick,xpick+nalt-1),span::all)*taui)>0.01))*=0;
+         psi.elem(find((Aftask*taui)>0.01))*=0;
          psi.elem(find((prcs>exp(  tau_pr_Draw(n,ir)  ))))*=0;
          
          //find opt demand
@@ -6863,6 +4732,8 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
    
    //output init
    arma::field<arma::vec>XdL(xdim);
+   auto rngs = ec_fast::make_indexed_rngs(R);
+   const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -6885,10 +4756,13 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
        mat demcontainer(nalt,R, fill::zeros);
        
        arma::vec prcs= PP(span(xpick,xpick+nalt-1));
+       arma::mat Atask = AA(span(xpick,xpick+nalt-1),span::all);
+       arma::mat Aftask = AAf(span(xpick,xpick+nalt-1),span::all);
        
        //draw-level
-#pragma omp parallel for schedule(static) num_threads(cores)
+#pragma omp parallel for schedule(static) num_threads(nthreads)
        for (int ir = 0; ir <R; ++ir){
+         auto& rng = rngs[ir];
          
          //paras
          arma::vec theta = thetaDraw.slice(ir).col(n);
@@ -6899,11 +4773,10 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
          arma::vec taui  = tauDraw.slice(ir).col(n);
          
          //compute psi
-         arma::vec psi = exp(AA(span(xpick,xpick+nalt-1),span::all)*beta +
-           revd0(nalt, sigma));
+         arma::vec psi = exp(Atask*beta + rng.revd0_vec(nalt, sigma));
          
          //screen
-         psi.elem(find((AAf(span(xpick,xpick+nalt-1),span::all)*taui)>0.01))*=0;
+         psi.elem(find((Aftask*taui)>0.01))*=0;
          psi.elem(find((prcs>exp(  tau_pr_Draw(n,ir)  ))))*=0;
          
          //find opt demand
@@ -7043,6 +4916,8 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
    
    //output init
    arma::field<arma::vec>XdL(xdim);
+   auto rngs = ec_fast::make_indexed_rngs(R);
+   const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -7065,10 +4940,12 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
        mat demcontainer(nalt,R, fill::zeros);
        
        arma::vec prcs= PP(span(xpick,xpick+nalt-1));
+       arma::mat Atask = AA(span(xpick,xpick+nalt-1),span::all);
        
        //draw-level
-#pragma omp parallel for schedule(static) num_threads(cores)
+#pragma omp parallel for schedule(static) num_threads(nthreads)
        for (int ir = 0; ir <R; ++ir){
+         auto& rng = rngs[ir];
          
          //paras
          arma::vec theta = thetaDraw.slice(ir).col(n);
@@ -7081,9 +4958,7 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
          
          
          //compute psi
-         arma::vec psi = exp(AA(span(xpick,xpick+nalt-1),span::all)*beta +
-           revd0(nalt, sigma) - 
-           log(nalt*xi+1) ); 
+         arma::vec psi = exp(Atask*beta + rng.revd0_vec(nalt, sigma) - log(nalt*xi+1)); 
          
          
          //find opt demand
@@ -7222,6 +5097,8 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
    
    //output init
    arma::field<arma::vec>XdL(xdim);
+   auto rngs = ec_fast::make_indexed_rngs(R);
+   const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -7244,10 +5121,12 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
        mat demcontainer(nalt,R, fill::zeros);
        
        arma::vec prcs= PP(span(xpick,xpick+nalt-1));
+       arma::mat Atask = AA(span(xpick,xpick+nalt-1),span::all);
        
        //draw-level
-#pragma omp parallel for schedule(static) num_threads(cores)
+#pragma omp parallel for schedule(static) num_threads(nthreads)
        for (int ir = 0; ir <R; ++ir){
+         auto& rng = rngs[ir];
          
          //paras
          arma::vec theta = thetaDraw.slice(ir).col(n);
@@ -7261,9 +5140,8 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
          
          
          //compute psi
-         arma::vec psi = exp(AA(span(xpick,xpick+nalt-1),span::all)*beta +
-           revd0(nalt, sigma)- 
-           log(nalt*xi+1+tau*(nalt^2)) ); 
+         arma::vec psi = exp(Atask*beta + rng.revd0_vec(nalt, sigma) -
+           log(nalt*xi+1+tau*(nalt*nalt)) ); 
          
          //find opt demand
          arma::vec dem = vd_demand(psi, gamma, E, prcs);
@@ -7351,7 +5229,7 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
          //compute psi
          arma::vec psi = exp(AA(span(xpick,xpick+nalt-1),span::all)*beta +
            sigma*epsilon(span(xpick,xpick+nalt-1), ir) - 
-           log(nalt*xi+1+tau*(nalt^2)) ); 
+           log(nalt*xi+1+tau*(nalt*nalt)) ); 
          //revd0(nalt, sigma)
          
          //find opt demand
@@ -7596,127 +5474,10 @@ void draw_vdl_ssQ_RWMH(arma::vec& ll_olds,    // vector of current log-likelihoo
 
 
 
-void draw_ddpr_RWMH( arma::vec& ll_olds,       // vector of current log-likelihoods
-                     arma::vec& lp_olds,       // vectors of lp's, just for tracking 
-                     arma::mat& theta_temp,    // container of current betas for all i
-                     vec const& tau_prs,
-                     vec const& XX,            // data
-                     vec const& PP,
-                     mat const& AA,
-                     uvec const& nalts,
-                     ivec const& ntasks,  
-                     ivec const& xfr,ivec const& xto,  
-                     ivec const& lfr,ivec const& lto,
-                     int p, int N, 
-                     arma::vec const& mu,  // upper level mean
-                     arma::mat const& L,   // upper level chol(sigma)
-                     arma::vec& stay,      // rejection tracker, used for tuning
-                     arma::vec& tunes,     // i-level tuning parameters
-                     int cores=1){ 
-  
-#pragma omp parallel for schedule(static) num_threads(cores)
-  for(int n=0; n<N; n++){
-    
-    //local variables (thread-safe)
-    double llnew;
-    double lpnew;
-    vec theta_cand = theta_temp.col(n);
-    
-    //lp old draw (with updated mu,L)
-    lp_olds(n) = lndMvnc(theta_temp.col(n), mu, L);
-    
-    //candidate
-    theta_cand+= tunes(n)*(trans(L) * arma::randn(p));
-    
-    //eval
-    llnew = ddlpr(theta_cand,
-                  tau_prs(n),
-                  nalts(span(lfr(n),lto(n))),
-                  XX(span(xfr(n),xto(n))), 
-                  PP(span(xfr(n),xto(n))), 
-                  AA(span(xfr(n),xto(n)),span::all), 
-                  ntasks(n), p );
-    
-    lpnew = lndMvnc(theta_cand, mu, L);
-    
-    //A-R
-    double ldiff = llnew + lpnew - ll_olds(n) - lp_olds(n);
-    
-    if(ldiff > log(randu(1)[0])){
-      theta_temp.col(n)= theta_cand;
-      ll_olds(n)       = llnew;
-      lp_olds(n)       = lpnew;
-    }else{
-      stay(n)+=1;
-    }
-    
-  }
-}
 
 
 
 
-void draw_dd_taupr1( vec& ll_olds,
-                     arma::mat const& theta_temp,
-                     vec& tau_prs,
-                     vec const& maxpaids,
-                     double const& pr_mean,
-                     double const& pr_sd,
-                     vec& stay,
-                     vec const& pricetune,
-                     vec const& XX, 
-                     vec const& PP,
-                     mat const& AA,
-                     uvec const& nalts,
-                     ivec const& ntasks,  
-                     ivec const& xfr,  
-                     ivec const& xto,  
-                     ivec const& lfr,  
-                     ivec const& lto,
-                     int p, int N, int cores){
-  
-  //int K=tauconst.n_rows;
-  
-#pragma omp parallel for schedule(static) num_threads(cores)
-  for(int n=0; n<N; n++){
-    
-    
-    //candidate
-    double tau_pr_cand = tau_prs(n) + pricetune(n)*randn(1)[0];
-    
-    //check
-    if(tau_pr_cand>log(maxpaids(n))){
-      
-      
-      double llnew = ddlpr(theta_temp.col(n),
-                           tau_pr_cand,
-                           nalts(span(lfr(n),lto(n))),
-                           XX(span(xfr(n),xto(n))), 
-                           PP(span(xfr(n),xto(n))), 
-                           AA(span(xfr(n),xto(n)),span::all), 
-                           ntasks(n), p);
-      
-      //A-R
-      double ldiff = 
-        llnew      + log_normpdf(tau_pr_cand, pr_mean, pr_sd ) - 
-        ll_olds(n) - log_normpdf(tau_prs(n) , pr_mean, pr_sd );
-      
-      
-      if(ldiff > log(randu(1)[0])){
-        tau_prs(n)  = tau_pr_cand;
-        ll_olds(n)  = llnew;
-      }else{
-        stay(n)+=1;
-      }
-    }else{
-      stay(n)+=1;
-    }
-    
-    
-    
-    
-  }//nloop
-}
 
 
 
@@ -7736,19 +5497,13 @@ void draw_dd_taupr1( vec& ll_olds,
                        int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
                        int progressinterval=100, int cores=1){ //report interval
    
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N);
+   auto rngs = ec_fast::make_indexed_rngs(N);
+   
    //initialize i-parameters
    arma::mat theta_temp(p,N); // container of current betas for all i
    theta_temp.fill(0);
-   
-   
-   vec maxpaids(N);
-   for(int n=0; n<N; n++){
-     maxpaids(n) = max(sign(XX(span(xfr(n),xto(n)))%PP(span(xfr(n),xto(n)))));
-   }
-   
-   //no covariates (Z) for now
-   mat Z(N,1);
-   Z.fill(1);
    
    // dimensions ..................
    int Rk=R/keep;
@@ -7759,7 +5514,14 @@ void draw_dd_taupr1( vec& ll_olds,
    mat MU      = Bbar;
    mat SIGMA   = eye(p,p);  
    mat Lprior  = trimatu(chol(SIGMA));
-   vec tau_prs = maxpaids*1.1;
+   ec_fast::MVNPriorCache prior_cache;
+   prior_cache.update(vectorise(MU), Lprior);
+   ec_fast::ULWork ul_work;
+   ul_work.init(p, N, Bbar);
+   vec tau_prs(N);
+   for(int n=0; n<N; n++){
+     tau_prs(n) = (ds.resp[n].maxpaid > 0.0) ? (ds.resp[n].log_maxpaid + 0.1) : 0.0;
+   }
    double pr_mean = mean(tau_prs);
    double pr_sd = 1;
    
@@ -7775,28 +5537,17 @@ void draw_dd_taupr1( vec& ll_olds,
    pricetunes.fill(.1);
    
    
-   int tunecounter = 1;
+   int tunecounter = 0;
    vec tunes = ones<vec>(N)*steptunestart;
    double currentRR=0;
-   vec currentRRs(N);
    
    // initial log likelihood ..................
    vec ll_olds(N);
-   for(int n=0; n<N; n++){
-     
-     ll_olds(n)= 
-       ddlpr(theta_temp.col(n),
-             tau_prs(n),
-             nalts(span(lfr(n),lto(n))),
-             XX(span(xfr(n),xto(n))), 
-             PP(span(xfr(n),xto(n))), 
-             AA(span(xfr(n),xto(n)),span::all), 
-             ntasks(n), p );
-   }
-   
    vec lp_olds(N);
+   std::vector<double> work(p);
    for(int n=0; n<N; n++){
-     lp_olds(n)=lndMvnc(theta_temp.col(n),vectorise(MU),Lprior);
+     ll_olds(n) = ec_fast::ddlpr_fast(theta_temp.colptr(n), tau_prs(n), ds.resp[n], p);
+     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
    }
    
    // draw storage ..................
@@ -7810,7 +5561,6 @@ void draw_dd_taupr1( vec& ll_olds,
    mat  tau_pr_draw(N,Rk);
    
    arma::vec rrate(Rk);
-   mat RRs(N,Rk);
    
 
    // loop ..................    
@@ -7820,56 +5570,28 @@ void draw_dd_taupr1( vec& ll_olds,
      Rcpp::checkUserInterrupt();
      
      // upper level *********
-     ULreg(trans(theta_temp), 
-           Z,                // upper level covariates if used
-           Bbar,  A, nu, V,  // prior
-           MU,               // outputs (MU, SIGMA, Lprior=chol(SIGMA))
-           SIGMA,
-           Lprior); 
+     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
+     prior_cache.update(vectorise(MU), Lprior);
      
      // n loop  *********
      //theta
-     draw_ddpr_RWMH(ll_olds,            // ll for current betas
-                    lp_olds,
-                    theta_temp,          // container of current betas for all i
-                    tau_prs,
-                    XX,
-                    PP,
-                    AA,
-                    nalts,
-                    ntasks,
-                    xfr,xto,lfr,lto,
-                    p,N,
-                    vectorise(MU),      // Mean Prior
-                    Lprior,             // VarCov Prior (chol)
-                    stay,               // tracking rejections
-                    tunes,              // i-level tuning parameters
-                    cores);       
+     ec_fast::rwmh_step_fast<false>(
+       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
+       [&tau_prs, p](int n, double const* th, ec_fast::RespData const& d) {
+         return ec_fast::ddlpr_fast(th, tau_prs(n), d, p);
+       });
      
      if(ir>1000){
-       
-       draw_dd_taupr1( ll_olds,
-                       theta_temp,
-                       tau_prs,
-                       maxpaids,
-                       pr_mean,
-                       pr_sd,
-                       stay_prscr,
-                       pricetunes,
-                       XX,
-                       PP,
-                       AA,
-                       nalts,
-                       ntasks,
-                       xfr,xto,lfr,lto,
-                       p,N,
-                       cores);
+       ec_fast::taupr_step_fast(
+         ll_olds, tau_prs, pr_mean, pr_sd, stay_prscr, pricetunes, ds, rngs, N, cores,
+         [&theta_temp, p](int n, double cand_pr, ec_fast::RespData const& d) {
+           return ec_fast::ddlpr_fast(theta_temp.colptr(n), cand_pr, d, p);
+         });
        
        //price screening upper level mu_0, nu, alph, bet
        ULnormnorm(pr_mean, pr_sd,
                   tau_prs,
                   0.0, 0.01, 3.0, 3.0);  
-       
      }
      
      // tuning stuff ..................
@@ -7881,14 +5603,18 @@ void draw_dd_taupr1( vec& ll_olds,
        //just for progress output
        currentRR=mean(stay/tunecounter); 
        //tune within tune range
-       if( (ir>=tunestart) & (ir<(tunestart+tunelength))){
+       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
          mh_tuner(tunes,stay/tunecounter);
+         if(ir > 1000 + tuneinterval){
+           mh_tuner(pricetunes, stay_prscr/tunecounter);
+         }
        }
        
        //reset
-       tunecounter=1;
+       tunecounter=0;
        stay_total+=stay;
        stay.fill(0);
+       stay_prscr.fill(0);
      }
      // end of loop
      
@@ -7976,6 +5702,8 @@ void draw_dd_taupr1( vec& ll_olds,
    
    //output init
    arma::field<arma::vec>XdL(xdim);
+   auto rngs = ec_fast::make_indexed_rngs(R);
+   const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -7996,25 +5724,26 @@ void draw_dd_taupr1( vec& ll_olds,
        //temp storage
        mat demcontainer(nalt,R, fill::zeros);
        
-       ivec nalt_space = linspace<ivec>(0, nalt-1); 
-       
        arma::vec prcs = PP(span(xpick,xpick+nalt-1));
+       arma::mat Atask = AA(span(xpick,xpick+nalt-1),span::all);
        
        //draw-level
-#pragma omp parallel for schedule(static) num_threads(cores)
+#pragma omp parallel for schedule(static) num_threads(nthreads)
        for (int ir = 0; ir <R; ++ir){
+         auto& rng = rngs[ir];
          
          //paras
          arma::vec theta = thetaDraw.slice(ir).col(n);
          arma::vec beta  = theta(arma::span(0,p-2));
          double beta_p = exp(theta(p-1));
-         arma::vec ab = AA(span(xpick,xpick+nalt-1),span::all)*beta - prcs*beta_p;
-         arma::vec pr = exp(ab)/(1+sum(exp(ab)));
+         arma::vec ab = Atask*beta - prcs*beta_p;
+         arma::vec eab = exp(ab);
+         arma::vec pr = eab/(1.0+sum(eab));
          
          pr.elem(find((prcs>exp(  tau_pr_Draw(n,ir)  ))))*=0;
          
          //multinomial draw
-         int pick_draw = rmuno2(pr);
+         int pick_draw = rng.rmuno2(pr);
          
          //if not outside good, choose inside good
          if(pick_draw!=nalt){

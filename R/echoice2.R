@@ -2071,18 +2071,19 @@ vd_dem_vdm_ss=function(vd,
     }
     
     if(model_type=="volumetric-compensatory-setsize_quadratic"){
-      des_dem_vdm_ssq( dat$PP,
-                       dat$AA,
-                       dat$nalts,
-                       dat$sumpxs,  
-                       dat$ntasks,  
-                       dat$xfr-1,
-                       dat$xto-1,  
-                       dat$lfr-1,
-                       dat$lto-1,
-                       dat$tlens,
-                       est$thetaDraw,
-                       cores=cores)
+      out=
+        des_dem_vdm_ssq( dat$PP,
+                         dat$AA,
+                         dat$nalts,
+                         numeric(0),  
+                         dat$ntasks,  
+                         dat$xfr-1,
+                         dat$xto-1,  
+                         dat$lfr-1,
+                         dat$lto-1,
+                         dat$tlens,
+                         est$thetaDraw,
+                         cores=cores)
     }
     
   }else{
@@ -2106,12 +2107,13 @@ vd_dem_vdm_ss=function(vd,
       der_dem_vdm_ssq(dat$PP,
                       dat$AA,
                       dat$nalts,
+                      integer(0),
+                      dat$tlens,
                       dat$ntasks,  
                       dat$xfr-1,
                       dat$xto-1,  
                       dat$lfr-1,
                       dat$lto-1,
-                      dat$tlens,
                       est$thetaDraw,
                       epsilon_not,
                       cores=cores)
