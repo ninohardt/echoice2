@@ -2,6 +2,7 @@
 
 <!-- badges: start -->
 [![CRAN status](https://www.r-pkg.org/badges/version/echoice2)](https://CRAN.R-project.org/package=echoice2)
+[![r-universe](https://ninohardt.r-universe.dev/badges/echoice2)](https://ninohardt.r-universe.dev/echoice2)
 [![CRAN checks](https://badges.cranchecks.info/worst/echoice2.svg)](https://cran.r-project.org/web/checks/check_results_echoice2.html)
 [![CRAN downloads](https://cranlogs.r-pkg.org/badges/grand-total/echoice2)](https://CRAN.R-project.org/package=echoice2)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
@@ -24,7 +25,13 @@ Install the released version from CRAN:
 install.packages("echoice2")
 ```
 
-Or install the development version from GitHub:
+Or install pre-built development binaries from [R-universe](https://ninohardt.r-universe.dev/echoice2) (no compiler required):
+
+```r
+install.packages("echoice2", repos = c("https://ninohardt.r-universe.dev", "https://cloud.r-project.org"))
+```
+
+Or compile the development version from GitHub:
 
 ```r
 # install.packages("remotes")
