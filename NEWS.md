@@ -25,7 +25,7 @@
 * Added the `min_osg` argument to all volumetric estimation functions
   (`vd_est_vdm()`, `vd_est_vdm_screen()`, `vd_est_vdm_ss()`), imposing a
   minimum outside-good expenditure floor above each respondent's maximum
-  observed spend ($E_i > \text{maxspent}_i + \text{min\_osg}$).
+  observed spend (`E_i > maxspent_i + min_osg`).
 
 ## Behaviour changes
 
