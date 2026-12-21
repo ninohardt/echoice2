@@ -11,6 +11,8 @@ vd_est_vdm_screen(
   cores = NULL,
   error_dist = "EV1",
   price_screen = TRUE,
+  sampler = c("hmc", "rwmh", "barker"),
+  min_osg = NULL,
   control = list(include_data = TRUE)
 )
 }
@@ -26,6 +28,17 @@ vd_est_vdm_screen(
 \item{error_dist}{A string defining the error term distribution, 'EV1' or 'Normal' (default: 'EV1')}
 
 \item{price_screen}{A logical, indicating whether price tag screening should be estimated (default: TRUE)}
+
+\item{sampler}{MCMC sampler for individual-level parameters: \code{'hmc'} (default,
+preconditioned two-block short-HMC), \code{'rwmh'} (random-walk Metropolis-Hastings),
+or \code{'barker'} (preconditioned two-block Barker). On EV1 volumetric models with
+tied maximum-spend tasks and small \code{min_osg}, \code{'rwmh'} can mix very slowly near
+the budget boundary (requiring hundreds of thousands of iterations); prefer \code{'hmc'}.}
+
+\item{min_osg}{Minimum outside-good expenditure floor added to each respondent's
+maximum observed spend (\code{E > maxspent + min_osg}). Default \code{NULL} uses a
+scale-invariant floor of \code{0.001 * maxspent} per respondent (\code{0} if \code{maxspent == 0}).
+Set \code{0} for no floor or a positive number in dataset price units.}
 
 \item{control}{list containing additional settings}
 }

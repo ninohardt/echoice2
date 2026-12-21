@@ -1,5 +1,66 @@
 # *News*
 
+# echoice2 0.4.0
+
+## New features
+
+* Added gradient-based MCMC samplers with hand-derived single-pass analytical
+  gradients across all 12 discrete and volumetric choice models
+  (`dd_est_hmnl()`, `dd_est_hmnl_screen()`, `vd_est_vdm()`,
+  `vd_est_vdm_screen()`, and `vd_est_vdm_ss()`), selectable via the new
+  `sampler` argument:
+  * `"hmc"` (new default): preconditioned short-trajectory Hamiltonian Monte
+    Carlo ($L = 5$ leapfrog steps on full $\theta_i$ for discrete choice;
+    two-block Gibbs with $L = 3$ HMC on unconstrained utility/scale parameters
+    plus an exact 1D log-budget Metropolis step for volumetric models, warmed up
+    with Barker steps).
+  * `"barker"`: preconditioned gradient-informed Barker proposal (one gradient
+    evaluation per iteration; competitive on discrete choice, though lower
+    ESS/s than HMC on volumetric models).
+  * `"rwmh"`: classic full-vector random-walk Metropolis-Hastings (the previous
+    default in 0.3.0). Note that on EV1 volumetric models with tied
+    maximum-spend tasks and small `min_osg`, `"rwmh"` can mix very slowly near
+    the budget boundary (requiring hundreds of thousands of iterations to
+    converge), whereas `"hmc"` mixes cleanly.
+* Added the `min_osg` argument to all volumetric estimation functions
+  (`vd_est_vdm()`, `vd_est_vdm_screen()`, `vd_est_vdm_ss()`), imposing a
+  minimum outside-good expenditure floor above each respondent's maximum
+  observed spend ($E_i > \text{maxspent}_i + \text{min\_osg}$).
+
+## Behaviour changes
+
+* Changed the default sampler from `"rwmh"` to `"hmc"`, delivering roughly
+  2x–10x higher upper-level effective sample size per second (and roughly
+  3x–8x higher individual-level `theta` ESS/s) across discrete, volumetric,
+  Normal, and screening models.
+* Volumetric estimators now default to `min_osg = NULL`, which applies a
+  scale-invariant outside-good expenditure floor of `0.001 * maxspent_i` (`0`
+  if a respondent spent nothing) rather than the unfloored `E_i > maxspent_i`
+  boundary used in 0.3.0. This regularizes a non-integrable EV1 likelihood
+  boundary pole when a respondent ties their maximum spend across two or more
+  tasks and will slightly change volumetric posteriors relative to 0.3.0. Pass
+  `min_osg = 0` to recover the unfloored 0.3.0 boundary, or a positive numeric
+  scalar for an explicit floor in data currency units.
+* Shortened the default step-size adaptation window for `"hmc"` and `"barker"`
+  to `tunestart = 300`, `tunelength = 2500` (freezing adaptation at iteration
+  2,800), enabling shorter runs with frozen post-burn-in draws; `"rwmh"`
+  retains its `tunestart = 500`, `tunelength = 10000` defaults.
+* Preserved bitwise cross-core reproducibility (`cores = 1, 2, 4, ...` under
+  `set.seed()`) across all three samplers.
+
+## Bug fixes
+
+* Fixed `vd_LL_vdmss()` always calling the linear set-size log-likelihood even
+  for quadratic (`order = 2`) set-size fits (added `vdssQ_LL()` / `vdssQ_LLs()`
+  dispatch).
+
+## Internal improvements
+
+* Modularized the C++ backend into `echoice2_core.h`, `echoice2_models.h`,
+  `sampler_rwmh.h`, `sampler_barker.h`, `sampler_hmc.h`, and `engine_mcmc.h`,
+  replacing 12 duplicated MCMC loops with unified templated engines and
+  analytical value-and-gradient kernels with no additional package dependencies.
+
 # echoice2 0.3.0
 
 ## Bug fixes (user-visible and posterior-affecting)

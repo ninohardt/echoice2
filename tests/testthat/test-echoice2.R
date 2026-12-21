@@ -276,12 +276,45 @@ test_that("mh_tuner adapts rejection rate and set-size / Normal models run clean
   ic10 <- dplyr::filter(icecream, id <= 10)
   icd15 <- dplyr::filter(icecream_discrete, id <= 15)
 
-  # DD starts near ~0.35 RR and should tune up toward [0.6, 0.8] after ir >= 500
+  # DD RWMH starts near ~0.35 RR and should tune up toward [0.6, 0.8] after ir >= 500
   set.seed(21)
-  est_dd <- dd_est_hmnl(icd15, R = 1200, keep = 20, cores = 2)
+  est_dd <- dd_est_hmnl(icd15, R = 1200, keep = 20, cores = 2, sampler = "rwmh")
   rr_early <- mean(est_dd$reject[10:20])
   rr_late <- mean(est_dd$reject[50:60])
   expect_gt(rr_late, rr_early + 0.1)
+
+  # All three samplers run cleanly with exact metadata and valid min_osg enforcement
+  for (s in c("hmc", "barker", "rwmh")) {
+    set.seed(51)
+    ev <- vd_est_vdm(ic10, R = 60, keep = 10, cores = 2, sampler = s, min_osg = 0.05)
+    expect_identical(ev$sampler, s)
+    expect_identical(ev$min_osg, 0.05)
+    expect_true(all(is.finite(ev$loglike)))
+    maxsp <- vapply(seq_along(ev$dat$xfr), function(n) {
+      max(ev$dat$sumpxs[ev$dat$lfr[n]:ev$dat$lto[n]])
+    }, numeric(1))
+    min_E <- apply(exp(ev$thetaDraw[nrow(ev$thetaDraw), , , drop = FALSE]), 2, min)
+    expect_true(all(min_E > maxsp + 0.05 - 1e-12))
+
+    set.seed(52)
+    ed <- dd_est_hmnl(icd15, R = 60, keep = 10, cores = 2, sampler = s)
+    expect_identical(ed$sampler, s)
+    expect_true(all(is.finite(ed$loglike)))
+  }
+
+  expect_error(vd_est_vdm(ic10, R = 10, keep = 1, cores = 1, min_osg = -0.1), "min_osg")
+  ev0 <- vd_est_vdm(ic10, R = 40, keep = 10, cores = 2, sampler = "rwmh", min_osg = 0)
+  expect_true(all(is.finite(ev0$loglike)))
+
+  # Repeatability guard for dd_est_hmnl_screen with price_screen = TRUE
+  set.seed(77)
+  ds1 <- dd_est_hmnl_screen(dplyr::filter(icecream_discrete, id <= 8),
+                            price_screen = TRUE, R = 1100, keep = 50, cores = 1)
+  set.seed(77)
+  ds2 <- dd_est_hmnl_screen(dplyr::filter(icecream_discrete, id <= 8),
+                            price_screen = TRUE, R = 1100, keep = 50, cores = 2)
+  expect_identical(ds1$MUDraw, ds2$MUDraw)
+  expect_identical(ds1$tau_pr_draw, ds2$tau_pr_draw)
 
   est_vdn <- vd_est_vdm(ic10, R = 50, keep = 5, cores = 2, error_dist = "Normal")
   est_ss1 <- vd_est_vdm_ss(ic10, order = 1, R = 50, keep = 5, cores = 2)
@@ -313,4 +346,240 @@ test_that("Results are bitwise identical at cores = 4 (skipped on CRAN)", {
   e4 <- vd_est_vdm(ic10, R = 200, keep = 5, cores = 4)
   expect_identical(e1$MUDraw, e4$MUDraw)
   expect_identical(e1$thetaDraw, e4$thetaDraw)
+})
+
+
+test_that("Analytical gradients match central finite differences across all 11 models", {
+  data(icecream)
+  data(icecream_discrete)
+  ic5 <- dplyr::filter(icecream, id <= 5)
+  icd5 <- dplyr::filter(icecream_discrete, id <= 5)
+
+  est_vd <- vd_est_vdm_screen(ic5, R = 10, keep = 5, cores = 1, price_screen = FALSE)
+  vd_dat <- est_vd$dat
+  est_dd <- dd_est_hmnl_screen(icd5, R = 10, keep = 5, cores = 1, price_screen = FALSE)
+  dd_dat <- est_dd$dat
+
+  check_fd <- function(model, th, XX, PP, AA, AAf, taui, tau_pr, nalts, sumpxs, ntask, tol = 1e-5) {
+    res <- echoice2:::ec_test_ll_grad(model, th, XX, PP, AA, AAf, taui, tau_pr, nalts, sumpxs, ntask)
+    g_an <- as.numeric(res$grad)
+    eps <- 1e-6
+    g_fd <- numeric(length(th))
+    for (j in seq_along(th)) {
+      tp <- th; tp[j] <- tp[j] + eps
+      tm <- th; tm[j] <- tm[j] - eps
+      lp <- echoice2:::ec_test_ll_grad(model, tp, XX, PP, AA, AAf, taui, tau_pr, nalts, sumpxs, ntask)$ll
+      lm <- echoice2:::ec_test_ll_grad(model, tm, XX, PP, AA, AAf, taui, tau_pr, nalts, sumpxs, ntask)$ll
+      g_fd[j] <- (lp - lm) / (2 * eps)
+    }
+    max_rel <- max(abs(g_an - g_fd) / pmax(1.0, abs(g_fd)))
+    expect_lt(max_rel, tol)
+  }
+
+  # Discrete respondent 1
+  xf_d <- dd_dat$xfr[1]:dd_dat$xto[1]
+  lf_d <- dd_dat$lfr[1]:dd_dat$lto[1]
+  Af_d <- dd_dat$Af[xf_d, , drop = FALSE]
+  tau_d <- rep(0L, ncol(Af_d))
+  # Screen one attribute that is never chosen by respondent 1
+  chosen_d <- dd_dat$XX[xf_d] > 0
+  for (k in seq_len(ncol(Af_d))) {
+    if (!any(Af_d[chosen_d, k] > 0)) { tau_d[k] <- 1L; break }
+  }
+  tau_pr_d <- log(max(dd_dat$PP[xf_d][chosen_d]) + 0.5)
+  set.seed(101)
+  th_dd <- rnorm(ncol(dd_dat$AA) + 1L, sd = 0.2)
+  for (m in c("dd", "dd_sr", "dd_srpr")) {
+    check_fd(m, th_dd, dd_dat$XX[xf_d], dd_dat$PP[xf_d], dd_dat$AA[xf_d, , drop = FALSE],
+             Af_d, tau_d, tau_pr_d, dd_dat$nalts[lf_d], numeric(0), dd_dat$ntasks[1])
+  }
+
+  # Volumetric respondent 1
+  xf_v <- vd_dat$xfr[1]:vd_dat$xto[1]
+  lf_v <- vd_dat$lfr[1]:vd_dat$lto[1]
+  Af_v <- vd_dat$Af[xf_v, , drop = FALSE]
+  tau_v <- rep(0L, ncol(Af_v))
+  chosen_v <- vd_dat$XX[xf_v] > 0
+  for (k in seq_len(ncol(Af_v))) {
+    if (!any(Af_v[chosen_v, k] > 0)) { tau_v[k] <- 1L; break }
+  }
+  tau_pr_v <- log(max(vd_dat$PP[xf_v][chosen_v]) + 0.5)
+  maxsp_v <- max(vd_dat$sumpxs[lf_v])
+  p_beta <- ncol(vd_dat$AA)
+  set.seed(102)
+  th_vd <- c(rnorm(p_beta, sd = 0.15), log(0.7), log(0.4), log(maxsp_v + 4.0))
+  for (m in c("vd_e", "vd_n", "vd_sr_e", "vd_sr_n", "vd_srpr_e", "vd_srpr_n")) {
+    check_fd(m, th_vd, vd_dat$XX[xf_v], vd_dat$PP[xf_v], vd_dat$AA[xf_v, , drop = FALSE],
+             Af_v, tau_v, tau_pr_v, vd_dat$nalts[lf_v], vd_dat$sumpxs[lf_v], vd_dat$ntasks[1])
+  }
+  th_ss1 <- c(rnorm(p_beta, sd = 0.15), log(0.15), log(0.7), log(0.4), log(maxsp_v + 4.0))
+  check_fd("vd_ss", th_ss1, vd_dat$XX[xf_v], vd_dat$PP[xf_v], vd_dat$AA[xf_v, , drop = FALSE],
+           Af_v, tau_v, tau_pr_v, vd_dat$nalts[lf_v], vd_dat$sumpxs[lf_v], vd_dat$ntasks[1])
+  th_ss2 <- c(rnorm(p_beta, sd = 0.15), log(0.05), log(0.15), log(0.7), log(0.4), log(maxsp_v + 4.0))
+  check_fd("vd_ssq", th_ss2, vd_dat$XX[xf_v], vd_dat$PP[xf_v], vd_dat$AA[xf_v, , drop = FALSE],
+           Af_v, tau_v, tau_pr_v, vd_dat$nalts[lf_v], vd_dat$sumpxs[lf_v], vd_dat$ntasks[1])
+})
+
+test_that("Cached 1D budget step matches full likelihood differences across EV1, Normal, screening, and set-size", {
+  data(icecream)
+  ic5 <- dplyr::filter(icecream, id <= 5)
+  est_vd <- vd_est_vdm_screen(ic5, R = 10, keep = 5, cores = 1, price_screen = FALSE)
+  vd_dat <- est_vd$dat
+  xf_v <- vd_dat$xfr[1]:vd_dat$xto[1]
+  lf_v <- vd_dat$lfr[1]:vd_dat$lto[1]
+  Af_v <- vd_dat$Af[xf_v, , drop = FALSE]
+  tau_v <- rep(0L, ncol(Af_v))
+  chosen_v <- vd_dat$XX[xf_v] > 0
+  for (k in seq_len(ncol(Af_v))) {
+    if (!any(Af_v[chosen_v, k] > 0)) { tau_v[k] <- 1L; break }
+  }
+  tau_pr_v <- log(max(vd_dat$PP[xf_v][chosen_v]) + 0.5)
+  maxsp_v <- max(vd_dat$sumpxs[lf_v])
+  p_beta <- ncol(vd_dat$AA)
+  set.seed(103)
+  th_vd <- c(rnorm(p_beta, sd = 0.15), log(0.7), log(0.4), log(maxsp_v + 3.0))
+  logE_new <- log(maxsp_v + 8.5)
+
+  for (m in c("vd_e", "vd_n", "vd_srpr_e", "vd_srpr_n")) {
+    out <- echoice2:::ec_test_vd_bud1d(m, th_vd, logE_new, vd_dat$XX[xf_v], vd_dat$PP[xf_v],
+                                       vd_dat$AA[xf_v, , drop = FALSE], Af_v, tau_v, tau_pr_v,
+                                       vd_dat$nalts[lf_v], vd_dat$sumpxs[lf_v], vd_dat$ntasks[1])
+    expect_equal(out$df_cached, out$dll_full, tolerance = 1e-11)
+  }
+  th_ss1 <- c(rnorm(p_beta, sd = 0.15), log(0.15), log(0.7), log(0.4), log(maxsp_v + 3.0))
+  out1 <- echoice2:::ec_test_vd_bud1d("vd_ss", th_ss1, logE_new, vd_dat$XX[xf_v], vd_dat$PP[xf_v],
+                                      vd_dat$AA[xf_v, , drop = FALSE], Af_v, tau_v, tau_pr_v,
+                                      vd_dat$nalts[lf_v], vd_dat$sumpxs[lf_v], vd_dat$ntasks[1])
+  expect_equal(out1$df_cached, out1$dll_full, tolerance = 1e-11)
+
+  th_ss2 <- c(rnorm(p_beta, sd = 0.15), log(0.05), log(0.15), log(0.7), log(0.4), log(maxsp_v + 3.0))
+  out2 <- echoice2:::ec_test_vd_bud1d("vd_ssq", th_ss2, logE_new, vd_dat$XX[xf_v], vd_dat$PP[xf_v],
+                                      vd_dat$AA[xf_v, , drop = FALSE], Af_v, tau_v, tau_pr_v,
+                                      vd_dat$nalts[lf_v], vd_dat$sumpxs[lf_v], vd_dat$ntasks[1])
+  expect_equal(out2$df_cached, out2$dll_full, tolerance = 1e-11)
+})
+
+test_that("vd_LL_vdmss matches tracked log-likelihood for both linear and quadratic set-size models", {
+  data(icecream)
+  ic8 <- dplyr::filter(icecream, id <= 8)
+  set.seed(61)
+  est_ss1 <- vd_est_vdm_ss(ic8, order = 1, R = 40, keep = 10, cores = 2)
+  ll1 <- vd_LL_vdmss(est_ss1, ic8, fromdraw = 1)
+  expect_equal(dim(ll1), c(8L, 4L))
+  expect_equal(colSums(ll1), as.numeric(est_ss1$loglike), tolerance = 1e-10)
+
+  set.seed(62)
+  est_ss2 <- vd_est_vdm_ss(ic8, order = 2, R = 40, keep = 10, cores = 2)
+  ll2 <- vd_LL_vdmss(est_ss2, ic8, fromdraw = 1)
+  expect_equal(dim(ll2), c(8L, 4L))
+  expect_equal(colSums(ll2), as.numeric(est_ss2$loglike), tolerance = 1e-10)
+})
+
+test_that("Cross-core bitwise identity holds for all three samplers (hmc, barker, rwmh)", {
+  data(icecream)
+  data(icecream_discrete)
+  ic8 <- dplyr::filter(icecream, id <= 8)
+  icd8 <- dplyr::filter(icecream_discrete, id <= 8)
+  ic5 <- dplyr::filter(icecream, id <= 5)
+  icd5 <- dplyr::filter(icecream_discrete, id <= 5)
+
+  for (s in c("hmc", "barker", "rwmh")) {
+    set.seed(81)
+    v1 <- vd_est_vdm(ic8, R = 80, keep = 10, cores = 1, sampler = s)
+    set.seed(81)
+    v2 <- vd_est_vdm(ic8, R = 80, keep = 10, cores = 2, sampler = s)
+    expect_identical(v1$MUDraw, v2$MUDraw)
+    expect_identical(v1$thetaDraw, v2$thetaDraw)
+
+    set.seed(82)
+    d1 <- dd_est_hmnl(icd8, R = 80, keep = 10, cores = 1, sampler = s)
+    set.seed(82)
+    d2 <- dd_est_hmnl(icd8, R = 80, keep = 10, cores = 2, sampler = s)
+    expect_identical(d1$MUDraw, d2$MUDraw)
+    expect_identical(d1$thetaDraw, d2$thetaDraw)
+  }
+
+  # Screening + price cross-core identity past ir > 1000 for barker and rwmh too
+  for (s in c("barker", "rwmh")) {
+    set.seed(83)
+    vs1 <- vd_est_vdm_screen(ic5, R = 1050, keep = 50, cores = 1, price_screen = TRUE, sampler = s)
+    set.seed(83)
+    vs2 <- vd_est_vdm_screen(ic5, R = 1050, keep = 50, cores = 2, price_screen = TRUE, sampler = s)
+    expect_identical(vs1$MUDraw, vs2$MUDraw)
+    expect_identical(vs1$tauDraw, vs2$tauDraw)
+    expect_identical(vs1$tau_pr_draw, vs2$tau_pr_draw)
+
+    set.seed(84)
+    ds1 <- dd_est_hmnl_screen(icd5, R = 1050, keep = 50, cores = 1, price_screen = TRUE, sampler = s)
+    set.seed(84)
+    ds2 <- dd_est_hmnl_screen(icd5, R = 1050, keep = 50, cores = 2, price_screen = TRUE, sampler = s)
+    expect_identical(ds1$MUDraw, ds2$MUDraw)
+    expect_identical(ds1$tauDraw, ds2$tauDraw)
+    expect_identical(ds1$tau_pr_draw, ds2$tau_pr_draw)
+  }
+})
+
+test_that("HMC, Barker, and RWMH agree on DD log-likelihood (CRAN-safe)", {
+  data(icecream_discrete)
+  icd12 <- dplyr::filter(icecream_discrete, id <= 12)
+
+  set.seed(301)
+  h <- dd_est_hmnl(icd12, R = 4500, keep = 5, cores = 2, sampler = "hmc")
+  set.seed(302)
+  b <- dd_est_hmnl(icd12, R = 5500, keep = 5, cores = 2, sampler = "barker")
+  set.seed(303)
+  r <- dd_est_hmnl(icd12, R = 15000, keep = 10, cores = 2, sampler = "rwmh")
+
+  check_ll_pair <- function(a, b_fit, ba, bb) {
+    lla <- a$loglike[ba:length(a$loglike)]
+    llb <- b_fit$loglike[bb:length(b_fit$loglike)]
+    expect_lt(abs(mean(lla) - mean(llb)) / sd(lla), 1.2)
+  }
+
+  check_ll_pair(h, r, 601L, 1101L)
+  check_ll_pair(b, r, 601L, 1101L)
+  check_ll_pair(h, b, 601L, 601L)
+})
+
+test_that("HMC, Barker, and RWMH target the same posterior on DD and VD (skipped on CRAN)", {
+  skip_on_cran()
+  data(icecream)
+  data(icecream_discrete)
+  icd30 <- dplyr::filter(icecream_discrete, id <= 30)
+  ic20  <- dplyr::filter(icecream, id <= 20)
+
+  check_pair_strict <- function(a, b_fit, ba, bb) {
+    lla <- a$loglike[ba:length(a$loglike)]
+    llb <- b_fit$loglike[bb:length(b_fit$loglike)]
+    expect_lt(abs(mean(lla) - mean(llb)) / sd(lla), 1.2)
+
+    ma <- colMeans(a$MUDraw[ba:nrow(a$MUDraw), , drop = FALSE])
+    sa <- apply(a$MUDraw[ba:nrow(a$MUDraw), , drop = FALSE], 2, sd)
+    mb <- colMeans(b_fit$MUDraw[bb:nrow(b_fit$MUDraw), , drop = FALSE])
+    sb <- apply(b_fit$MUDraw[bb:nrow(b_fit$MUDraw), , drop = FALSE], 2, sd)
+    expect_lt(max(abs(ma - mb) / sa), 2.5)
+    expect_lt(max(abs(log(sa / sb))), 0.85)
+  }
+
+  # Discrete HMNL agreement across all 3 samplers
+  set.seed(201)
+  dd_hmc <- dd_est_hmnl(icd30, R = 6000, keep = 5, cores = 2, sampler = "hmc")
+  set.seed(202)
+  dd_brk <- dd_est_hmnl(icd30, R = 8000, keep = 5, cores = 2, sampler = "barker")
+  set.seed(203)
+  dd_rw  <- dd_est_hmnl(icd30, R = 20000, keep = 10, cores = 2, sampler = "rwmh")
+  check_pair_strict(dd_hmc, dd_rw,  601L, 1101L)
+  check_pair_strict(dd_brk, dd_rw,  601L, 1101L)
+  check_pair_strict(dd_hmc, dd_brk, 601L, 601L)
+
+  # Volumetric EV1 agreement at well-separated budget floor (min_osg = 0.5)
+  set.seed(204)
+  vd_hmc <- vd_est_vdm(ic20, R = 6000, keep = 5, cores = 2, sampler = "hmc", min_osg = 0.5)
+  set.seed(205)
+  vd_brk <- vd_est_vdm(ic20, R = 8000, keep = 5, cores = 2, sampler = "barker", min_osg = 0.5)
+  set.seed(206)
+  vd_rw  <- vd_est_vdm(ic20, R = 20000, keep = 10, cores = 2, sampler = "rwmh", min_osg = 0.5)
+  check_pair_strict(vd_hmc, vd_rw,  601L, 1101L)
+  check_pair_strict(vd_brk, vd_rw,  601L, 1101L)
+  check_pair_strict(vd_hmc, vd_brk, 601L, 601L)
 })

@@ -1,6 +1,6 @@
 #include "RcppArmadillo.h"
 #include "myomp.h"
-#include "echoice2_fast.h"
+#include "engine_mcmc.h"
 
 using namespace arma;
 using namespace Rcpp;
@@ -14,7 +14,6 @@ using namespace Rcpp;
 // but there would also be downsides
 
 //global timing objects
-time_t itime;
 time_t itime2;
 
 
@@ -44,56 +43,6 @@ void infoTimer(int rep, int R) {
 }
 
 
-// utils
-void startMcmcTimer() {
-  itime = time(NULL);
-  Rcout << " MCMC in progress \n";
-}
-
-void endMcmcTimer() {
-  time_t ctime = time(NULL);
-  Rprintf("MCMC complete\n");
-  Rprintf(" Total Time Elapsed: %.2f minutes\n", difftime(ctime, itime) / 60.0);     
-  itime = 0;
-}
-
-void infoMcmcTimer(int rep, int R){
-  time_t ctime = time(NULL);    
-  
-  //time to end
-  double timetoend = difftime(ctime, itime) / 60.0 * (R - rep - 1) / (rep+1);
-  
-  //percent done, typecast
-  double perc1=(double)rep/(double)R;
-  
-  //round percent done
-  int perc = floor(perc1*100+0.5);
-  
-  //overwrite output with current status
-  REprintf("\r");
-  REprintf("Iteration: %i of %i (%i percent), ETA: %.2f min.", rep, R, perc, timetoend);
-}
-
-void infoMcmcTimerRRLL(int rep, int R, double RejectionRate, double LogLL) {
-  time_t ctime = time(NULL);    
-  
-  //time to end
-  double timetoend = difftime(ctime, itime) / 60.0 * (R - rep - 1) / (rep+1);
-  
-  //percent done, typecast
-  double perc1=(double)rep/(double)R;
-  
-  //round percent done
-  int perc = floor(perc1*100+0.5);
-  
-  //round RR
-  int RR  = floor(RejectionRate*100+0.5);
-  
-  //overwrite output with current status
-  REprintf("\r");
-  REprintf("Iteration: %i of %i (%i percent), ETA: %.2f min., RR: %i, LogLL: %.1f", rep, R, perc, timetoend, RR, LogLL);
-  
-}
 
 // constants
 static double const log2pi = std::log(2.0 * M_PI);
@@ -154,44 +103,6 @@ int rmuno2(vec const& probs){
    return(iwishrnd( S, v ));
  }
 
-
-//Normal-Normal (univariate, conjugate Normal-Inverse-Gamma)
-void ULnormnorm(double& prior_mean, double& prior_sd,
-                vec const& x, 
-                double mu_0, double nu, double alph, double bet){
-  
-  int n = x.n_elem;
-  double xbar = mean(x);
-  double ss = arma::accu(arma::square(x - xbar));
-  double scale = bet + 0.5 * ss + (n * nu / (nu + n)) * 0.5 * (xbar - mu_0) * (xbar - mu_0);
-  
-  prior_sd = std::sqrt(1.0 / R::rgamma(alph + 0.5 * n, 1.0 / scale));
-  prior_mean = (nu * mu_0 + n * xbar) / (nu + n) + prior_sd * R::rnorm(0.0, 1.0) / std::sqrt(nu + n);
-}
-
-
-
-//auto-tuner to achieve target rejection rate window
-//this is a rather basic auto-tuner
-void mh_tuner(vec& tunes, vec const& rrs){
-  int n = rrs.size();
-  for(int ii=0; ii<n; ii++){
-    //tuning
-    if(rrs(ii)>0.8){
-      tunes(ii)=tunes(ii)-tunes(ii)*.1;
-    }else if(rrs(ii)<0.6){
-      tunes(ii)=tunes(ii)+tunes(ii)*.1;
-    }
-    //guardrails
-    if(tunes(ii)<0.0001){
-      tunes(ii)=0.001;
-    }
-    
-    if(tunes(ii)>4){
-      tunes(ii)=4;
-    }
-  }
-}
 
 
 //crossprod functions for more readable code
@@ -352,139 +263,28 @@ vec ddLL(mat const&Theta,
 // entire loop
 
 
- // [[Rcpp::export]]
- List loop_dd_RWMH(  vec const& XX, 
-                     vec const& PP,
-                     mat const& AA,
-                     uvec const& nalts,
-                     ivec const& ntasks,  
-                     ivec const& xfr,  
-                     ivec const& xto,  
-                     ivec const& lfr,  
-                     ivec const& lto,
-                     int p, int N,
-                     int R, int keep, // MCMC parameters draws and keep interval
-                     mat const& Bbar, mat const& A, double nu, mat const& V, //Prior
-                     int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
-                     int progressinterval=100, int cores=1){ //report interval
-   
-   ec_fast::RespDataset ds;
-   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N);
-   auto rngs = ec_fast::make_indexed_rngs(N);
-   
-   //initialize i-parameters
-   arma::mat theta_temp(p,N); // container of current betas for all i
-   theta_temp.fill(0);
-   
-   // dimensions ..................
-   int Rk=R/keep;
-   int mkeep;
-   int m=1;//Z.n_cols; - no covariates for now
-   
-   // start values ..................
-   mat MU      = Bbar;
-   mat SIGMA   = eye(p,p);  
-   mat Lprior  = trimatu(chol(SIGMA));
-   ec_fast::MVNPriorCache prior_cache;
-   prior_cache.update(vectorise(MU), Lprior);
-   ec_fast::ULWork ul_work;
-   ul_work.init(p, N, Bbar);
-   
-   // tuning ..................
-   arma::vec stay(N);
-   arma::vec stay_total(N);
-   stay.fill(0);
-   stay_total.fill(0);
-   
-   int tunecounter = 0;
-   vec tunes = ones<vec>(N)*steptunestart;
-   double currentRR=0;
-   
-   // initial log likelihood ..................
-   vec ll_olds(N);
-   vec lp_olds(N);
-   std::vector<double> work(p);
-   for(int n=0; n<N; n++){
-     ll_olds(n) = ec_fast::ddl_fast(theta_temp.colptr(n), ds.resp[n], p);
-     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
-   }
-   
-   // draw storage ..................
-   cube thetaDraw(p,N,Rk);
-   cube SIGMADraw(p,p,Rk);
-   
-   vec  loglike = zeros<vec>(Rk);
-   vec  logpost = zeros<vec>(Rk);
-   mat  MUDraw(Rk,p*m);  
-   arma::vec rrate(Rk);
-   
-   // loop ..................    
-   startMcmcTimer();
-   
-   for(int ir=0; ir<R; ir++){
-     Rcpp::checkUserInterrupt();
-     
-     // upper level *********
-     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
-     prior_cache.update(vectorise(MU), Lprior);
-     
-     // n loop  *********
-     ec_fast::rwmh_step_fast<false>(
-       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
-       [p](int /*n*/, double const* th, ec_fast::RespData const& d) {
-         return ec_fast::ddl_fast(th, d, p);
-       });
-     
-     // tuning stuff ..................
-     tunecounter+=1; // update counter within tune interval
-     
-     //rejection rate in window
-     if(tunecounter>=tuneinterval){
-       
-       //just for progress output
-       currentRR=mean(stay/tunecounter); 
-       //tune within tune range
-       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
-         mh_tuner(tunes,stay/tunecounter);
-       }
-       
-       //reset
-       tunecounter=0;
-       stay_total+=stay;
-       stay.fill(0);
-     }
-     // end of loop
-     
-     
-     // save draws  ..................
-     if((ir+1)%keep==0){
-       mkeep = (ir+1)/keep-1;
-       thetaDraw.slice(mkeep)      = theta_temp;
-       MUDraw.row(mkeep)           = trans(vectorise(MU,0));
-       SIGMADraw.slice(mkeep)      = SIGMA;
-       loglike(mkeep)              = sum(ll_olds);
-       logpost(mkeep)              = sum(ll_olds)+sum(lp_olds);
-       rrate(mkeep)                = currentRR;
-     }
-     
-     // display progress  ..................
-     if((ir+1)%progressinterval==0){
-       infoMcmcTimerRRLL(ir,R,currentRR,sum(ll_olds));
-     }
-     
-   }
-   endMcmcTimer();
-   
-   //return draws  ..................
-   return List::create(
-     Named("thetaDraw")      = thetaDraw,
-     Named("MUDraw")         = MUDraw,
-     Named("SIGMADraw")      = SIGMADraw,
-     Named("loglike")        = loglike,
-     Named("logpost")        = logpost,
-     Named("reject")         = rrate,
-     Named("RRs")            = stay_total/R);
- }
+// [[Rcpp::export]]
+List loop_dd_RWMH(vec const& XX,
+                  vec const& PP,
+                  mat const& AA,
+                  uvec const& nalts,
+                  ivec const& ntasks,
+                  ivec const& xfr,
+                  ivec const& xto,
+                  ivec const& lfr,
+                  ivec const& lto,
+                  int p, int N,
+                  int R, int keep,
+                  mat const& Bbar, mat const& A, double nu, mat const& V,
+                  int tuneinterval = 30, double steptunestart = 0.5, int tunelength = 10000, int tunestart = 500,
+                  int progressinterval = 100, int cores = 1,
+                  std::string sampler = "rwmh") {
+  return ec_fast::run_dd_mcmc<false, false>(
+    XX, PP, AA, nullptr, nullptr, nalts, ntasks, xfr, xto, lfr, lto,
+    p, N, R, keep, Bbar, A, nu, V,
+    tuneinterval, steptunestart, tunelength, tunestart,
+    progressinterval, cores, ec_fast::parse_sampler(sampler));
+}
 
 
 
@@ -494,18 +294,6 @@ vec ddLL(mat const&Theta,
 ///////////////////////////////////////////////
 
 //update screening prior (sequential: R's RNG is not thread-safe and K is small)
-void drawdelta(vec& delta, 
-               imat const& tauis, 
-               int K, int N, 
-               int /*cores*/, 
-               double a0=1, double b0=1){
-
-  for(int kk=0; kk<K; kk++){
-    double tsum = static_cast<double>(arma::accu(tauis.row(kk)));
-    delta(kk) = R::rbeta(tsum + a0, N - tsum + b0);
-  }
-}
-
 //log-likelihood
 
 
@@ -576,165 +364,30 @@ void drawdelta(vec& delta,
 
 //entire loop of DD conjunctive screening model
 
- // [[Rcpp::export]]
- List loop_ddrs_RWMH(  vec const& XX, 
-                       vec const& PP,
-                       mat const& AA,
-                       mat const& AAf,
-                       imat const& tauconst,
-                       uvec const& nalts,
-                       ivec const& ntasks,  
-                       ivec const& xfr,  
-                       ivec const& xto,  
-                       ivec const& lfr,  
-                       ivec const& lto,
-                       int p, int N,
-                       int R, int keep, // MCMC parameters draws and keep interval
-                       mat const& Bbar, mat const& A, double nu, mat const& V, //Prior
-                       int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
-                       int progressinterval=100, int cores=1){ //report interval
-   
-   ec_fast::RespDataset ds;
-   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, nullptr, &AAf, false);
-   auto rngs = ec_fast::make_indexed_rngs(N);
-   
-   //initialize i-parameters
-   arma::mat theta_temp(p,N); // container of current betas for all i
-   theta_temp.fill(0);
-   
-   // dimensions ..................
-   int Rk=R/keep;
-   int mkeep;
-   int m=1;//Z.n_cols; - no covariates for now
-   int K=tauconst.n_rows;
-   
-   // start values ..................
-   mat MU      = Bbar;
-   mat SIGMA   = eye(p,p);  
-   mat Lprior  = trimatu(chol(SIGMA));
-   ec_fast::MVNPriorCache prior_cache;
-   prior_cache.update(vectorise(MU), Lprior);
-   ec_fast::ULWork ul_work;
-   ul_work.init(p, N, Bbar);
-   imat tauis   = tauconst;
-   vec delta(K); delta.fill(0.5);
-   
-   // tuning ..................
-   arma::vec stay(N);
-   arma::vec stay_total(N);
-   stay.fill(0);
-   stay_total.fill(0);
-   
-   int tunecounter = 0;
-   vec tunes = ones<vec>(N)*steptunestart;
-   double currentRR=0;
-   
-   // initial log likelihood ..................
-   vec ll_olds(N);
-   vec lp_olds(N);
-   std::vector<double> work(p);
-   for(int n=0; n<N; n++){
-     ll_olds(n) = ec_fast::ddlsr_fast(theta_temp.colptr(n), tauis.colptr(n), ds.resp[n], p);
-     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
-   }
-   
-   // draw storage ..................
-   cube thetaDraw(p,N,Rk);
-   cube SIGMADraw(p,p,Rk);
-   icube tauDraw(K,N,Rk);
-   
-   vec  loglike = zeros<vec>(Rk);
-   vec  logpost = zeros<vec>(Rk);
-   mat  MUDraw(Rk,p*m);  
-   mat  deltaDraw(Rk,K);  
-   
-   arma::vec rrate(Rk);
-   
-
-   // loop ..................    
-   startMcmcTimer();
-   
-   for(int ir=0; ir<R; ir++){
-     Rcpp::checkUserInterrupt();
-     
-     // upper level *********
-     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
-     prior_cache.update(vectorise(MU), Lprior);
-     
-     // n loop  *********
-     //theta
-     ec_fast::rwmh_step_fast<false>(
-       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
-       [&tauis, p](int n, double const* th, ec_fast::RespData const& d) {
-         return ec_fast::ddlsr_fast(th, tauis.colptr(n), d, p);
-       });
-     
-     if(ir>1000){
-       //tau
-       ec_fast::draw_dd_tau_fast<false>(
-         ll_olds, tauis, theta_temp, nullptr, tauconst, delta, ds, rngs, p, N, cores);
-       
-       // delta_tau
-       drawdelta(delta, tauis, K, N, cores);
-     }
-     
-     // tuning stuff ..................
-     tunecounter+=1; // update counter within tune interval
-     
-     //rejection rate in window
-     if(tunecounter>=tuneinterval){
-       
-       //just for progress output
-       currentRR=mean(stay/tunecounter); 
-       //tune within tune range
-       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
-         mh_tuner(tunes,stay/tunecounter);
-       }
-       
-       //reset
-       tunecounter=0;
-       stay_total+=stay;
-       stay.fill(0);
-     }
-     // end of loop
-     
-     
-     // save draws  ..................
-     if((ir+1)%keep==0){
-       
-       mkeep = (ir+1)/keep-1;
-       thetaDraw.slice(mkeep)      = theta_temp;
-       tauDraw.slice(mkeep)        = tauis;
-       
-       MUDraw.row(mkeep)           = trans(vectorise(MU,0));
-       deltaDraw.row(mkeep)        = trans(delta);
-       
-       SIGMADraw.slice(mkeep)      = SIGMA;
-       loglike(mkeep)              = sum(ll_olds);
-       logpost(mkeep)              = sum(ll_olds)+sum(lp_olds); //log-post not complete yet
-       rrate(mkeep)                = currentRR;
-     }
-     
-     // display progress  ..................
-     if((ir+1)%progressinterval==0){
-       infoMcmcTimerRRLL(ir,R,currentRR,sum(ll_olds));
-     }
-     
-   }
-   endMcmcTimer();
-   
-   //return draws  ..................
-   return List::create(
-     Named("thetaDraw")      = thetaDraw,
-     Named("MUDraw")         = MUDraw,
-     Named("SIGMADraw")      = SIGMADraw,
-     Named("tauDraw")        = tauDraw,
-     Named("deltaDraw")      = deltaDraw,
-     Named("loglike")        = loglike,
-     Named("logpost")        = logpost,
-     Named("reject")         = rrate,
-     Named("RRs")            = stay_total/R);
- }
+// [[Rcpp::export]]
+List loop_ddrs_RWMH(vec const& XX,
+                    vec const& PP,
+                    mat const& AA,
+                    mat const& AAf,
+                    imat const& tauconst,
+                    uvec const& nalts,
+                    ivec const& ntasks,
+                    ivec const& xfr,
+                    ivec const& xto,
+                    ivec const& lfr,
+                    ivec const& lto,
+                    int p, int N,
+                    int R, int keep,
+                    mat const& Bbar, mat const& A, double nu, mat const& V,
+                    int tuneinterval = 30, double steptunestart = 0.5, int tunelength = 10000, int tunestart = 500,
+                    int progressinterval = 100, int cores = 1,
+                    std::string sampler = "rwmh") {
+  return ec_fast::run_dd_mcmc<true, false>(
+    XX, PP, AA, &AAf, &tauconst, nalts, ntasks, xfr, xto, lfr, lto,
+    p, N, R, keep, Bbar, A, nu, V,
+    tuneinterval, steptunestart, tunelength, tunestart,
+    progressinterval, cores, ec_fast::parse_sampler(sampler));
+}
 
 
 
@@ -958,198 +611,30 @@ vec ddsrLL(mat const& Theta,
 
 
 
- // [[Rcpp::export]]
- List loop_ddrspr_RWMH(  vec const& XX, 
-                         vec const& PP,
-                         mat const& AA,
-                         mat const& AAf,
-                         imat const& tauconst,
-                         uvec const& nalts,
-                         ivec const& ntasks,  
-                         ivec const& xfr,  
-                         ivec const& xto,  
-                         ivec const& lfr,  
-                         ivec const& lto,
-                         int p, int N,
-                         int R, int keep, // MCMC parameters draws and keep interval
-                         mat const& Bbar, mat const& A, double nu, mat const& V, //Prior
-                         int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
-                         int progressinterval=100, int cores=1){ //report interval
-
-   ec_fast::RespDataset ds;
-   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, nullptr, &AAf, false);
-   auto rngs = ec_fast::make_indexed_rngs(N);
-   
-   //initialize i-parameters
-   arma::mat theta_temp(p,N); // container of current betas for all i
-   theta_temp.fill(0);
-
-   // dimensions ..................
-   int Rk=R/keep;
-   int mkeep;
-   int m=1;//Z.n_cols; - no covariates for now
-   int K=tauconst.n_rows;
-   
-   // start values ..................
-   mat MU      = Bbar;
-   mat SIGMA   = eye(p,p);  
-   mat Lprior  = trimatu(chol(SIGMA));
-   ec_fast::MVNPriorCache prior_cache;
-   prior_cache.update(vectorise(MU), Lprior);
-   ec_fast::ULWork ul_work;
-   ul_work.init(p, N, Bbar);
-   imat tauis   = tauconst;
-   vec delta(K); delta.fill(0.5);
-   vec tau_prs(N);
-   for(int n=0; n<N; n++){
-     tau_prs(n) = (ds.resp[n].maxpaid > 0.0) ? (ds.resp[n].log_maxpaid + 0.1) : 0.0;
-   }
-   double pr_mean = mean(tau_prs);
-   double pr_sd = 1;
-
-   // tuning ..................
-   arma::vec stay(N);
-   arma::vec stay_total(N);
-   stay.fill(0);
-   stay_total.fill(0);
-   
-   arma::vec stay_prscr(N);
-   stay_prscr.fill(0);
-   arma::vec pricetunes(N);
-   pricetunes.fill(.1);
-   
-
-   int tunecounter = 0;
-   vec tunes = ones<vec>(N)*steptunestart;
-   double currentRR=0;
-
-   // initial log likelihood ..................
-   vec ll_olds(N);
-   vec lp_olds(N);
-   std::vector<double> work(p);
-   for(int n=0; n<N; n++){
-     ll_olds(n) = ec_fast::ddlsrpr_fast(theta_temp.colptr(n), tauis.colptr(n), tau_prs(n), ds.resp[n], p);
-     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
-   }
- 
-   // draw storage ..................
-   cube thetaDraw(p,N,Rk);
-   cube SIGMADraw(p,p,Rk);
-   icube tauDraw(K,N,Rk);
-   
-   vec  loglike = zeros<vec>(Rk);
-   vec  logpost = zeros<vec>(Rk);
-   mat  MUDraw(Rk,p*m);  
-   mat  deltaDraw(Rk,K);  
-   mat  pricescreenPriorDraw(Rk,2);
-   mat  tau_pr_draw(N,Rk);
-   
-   arma::vec rrate(Rk);
-
-
-   // loop ..................    
-   startMcmcTimer();
-   
-   for(int ir=0; ir<R; ir++){
-     Rcpp::checkUserInterrupt();
-     
-     // upper level *********
-     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
-     prior_cache.update(vectorise(MU), Lprior);
- 
-     // n loop  *********
-     //theta (uses ddlsrpr_fast consistently with tau_prs)
-     ec_fast::rwmh_step_fast<false>(
-       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
-       [&tauis, &tau_prs, p](int n, double const* th, ec_fast::RespData const& d) {
-         return ec_fast::ddlsrpr_fast(th, tauis.colptr(n), tau_prs(n), d, p);
-       });
-
-     if(ir>1000){
-       //tau
-       ec_fast::draw_dd_tau_fast<true>(
-         ll_olds, tauis, theta_temp, &tau_prs, tauconst, delta, ds, rngs, p, N, cores);
-
-       // delta_tau
-       drawdelta(delta, tauis, K, N, cores);
-
-       // price screening threshold
-       ec_fast::taupr_step_fast(
-         ll_olds, tau_prs, pr_mean, pr_sd, stay_prscr, pricetunes, ds, rngs, N, cores,
-         [&theta_temp, &tauis, p](int n, double cand_pr, ec_fast::RespData const& d) {
-           return ec_fast::ddlsrpr_fast(theta_temp.colptr(n), tauis.colptr(n), cand_pr, d, p);
-         });
-       
-       //price screening upper level mu_0, nu, alph, bet
-       ULnormnorm(pr_mean, pr_sd,
-                  tau_prs,
-                  0.0, 0.01, 3.0, 3.0);  
-
-     }
-     
-     // tuning stuff ..................
-     tunecounter+=1; // update counter within tune interval
-     
-     //rejection rate in window
-     if(tunecounter>=tuneinterval){
-       
-       //just for progress output
-       currentRR=mean(stay/tunecounter); 
-       //tune within tune range
-       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
-         mh_tuner(tunes,stay/tunecounter);
-         if(ir > 1000 + tuneinterval){
-           mh_tuner(pricetunes, stay_prscr/tunecounter);
-         }
-       }
-       
-       //reset
-       tunecounter=0;
-       stay_total+=stay;
-       stay.fill(0);
-       stay_prscr.fill(0);
-     }
-     // end of loop
-     
-     // save draws  ..................
-     if((ir+1)%keep==0){
-
-       mkeep = (ir+1)/keep-1;
-       thetaDraw.slice(mkeep)      = theta_temp;
-       tauDraw.slice(mkeep)        = tauis;
-       MUDraw.row(mkeep)           = trans(vectorise(MU,0));
-       deltaDraw.row(mkeep)        = trans(delta);
-       SIGMADraw.slice(mkeep)      = SIGMA;
-       loglike(mkeep)              = sum(ll_olds);
-       logpost(mkeep)              = sum(ll_olds)+sum(lp_olds);
-       rrate(mkeep)                = currentRR;
-       tau_pr_draw.col(mkeep)      = tau_prs;
-       pricescreenPriorDraw(mkeep,0) = pr_mean;
-       pricescreenPriorDraw(mkeep,1) = pr_sd;
-     }
-     
-     // display progress  ..................
-     if((ir+1)%progressinterval==0){
-       infoMcmcTimerRRLL(ir,R,currentRR,sum(ll_olds));
-     }
-     
-   }
-   endMcmcTimer();
-   
-   //return draws  ..................
-   return List::create(
-     Named("thetaDraw")      = thetaDraw,
-     Named("MUDraw")         = MUDraw,
-     Named("SIGMADraw")      = SIGMADraw,
-     Named("tauDraw")        = tauDraw,
-     Named("deltaDraw")      = deltaDraw,
-     Named("tau_pr_draw")    = tau_pr_draw,
-     Named("prscreenMuSigDraw")  = pricescreenPriorDraw,
-     Named("loglike")        = loglike,
-     Named("logpost")        = logpost,
-     Named("reject")         = rrate,
-     Named("RRs")            = stay_total/R);
- }
+// [[Rcpp::export]]
+List loop_ddrspr_RWMH(vec const& XX,
+                      vec const& PP,
+                      mat const& AA,
+                      mat const& AAf,
+                      imat const& tauconst,
+                      uvec const& nalts,
+                      ivec const& ntasks,
+                      ivec const& xfr,
+                      ivec const& xto,
+                      ivec const& lfr,
+                      ivec const& lto,
+                      int p, int N,
+                      int R, int keep,
+                      mat const& Bbar, mat const& A, double nu, mat const& V,
+                      int tuneinterval = 30, double steptunestart = 0.5, int tunelength = 10000, int tunestart = 500,
+                      int progressinterval = 100, int cores = 1,
+                      std::string sampler = "rwmh") {
+  return ec_fast::run_dd_mcmc<true, true>(
+    XX, PP, AA, &AAf, &tauconst, nalts, ntasks, xfr, xto, lfr, lto,
+    p, N, R, keep, Bbar, A, nu, V,
+    tuneinterval, steptunestart, tunelength, tunestart,
+    progressinterval, cores, ec_fast::parse_sampler(sampler));
+}
 
 
 
@@ -1187,7 +672,7 @@ vec ddsrLL(mat const& Theta,
    //output init
    arma::field<arma::vec>XdL(xdim);
    auto rngs = ec_fast::make_indexed_rngs(R);
-   const int nthreads = std::max(1, cores);
+   [[maybe_unused]] const int nthreads = std::max(1, cores);
    
    //start timer
    if(verbose){
@@ -1275,7 +760,7 @@ vec ddsrLL(mat const& Theta,
    //output init
    arma::field<arma::vec>XdL(xdim);
    auto rngs = ec_fast::make_indexed_rngs(R);
-   const int nthreads = std::max(1, cores);
+   [[maybe_unused]] const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -1362,7 +847,7 @@ vec ddsrLL(mat const& Theta,
    //output init
    arma::field<arma::vec>XdL(xdim);
    auto rngs = ec_fast::make_indexed_rngs(R);
-   const int nthreads = std::max(1, cores);
+   [[maybe_unused]] const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -1791,144 +1276,29 @@ vec ddsrLL(mat const& Theta,
 
 
 
- // [[Rcpp::export]]
- List loop_vd2_RWMH( vec const& XX, 
-                     vec const& PP,
-                     mat const& AA,
-                     uvec const& nalts,
-                     vec const& sumpxs,  
-                     ivec const& ntasks,  
-                     ivec const& xfr,  
-                     ivec const& xto,  
-                     ivec const& lfr,  
-                     ivec const& lto,
-                     int p, int N,
-                     int R, int keep, // MCMC parameters draws and keep interval
-                     mat const& Bbar, mat const& A, double nu, mat const& V, //Prior
-                     int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
-                     int progressinterval=100, int cores=1){ //report interval
-   
-   ec_fast::RespDataset ds;
-   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs);
-   auto rngs = ec_fast::make_indexed_rngs(N);
-   
-   //initialize i-parameters
-   arma::mat theta_temp(p,N); // container of current betas for all i
-   theta_temp.fill(0);
-   
-   for(int n=0; n<N; n++){
-     theta_temp(p-1, n) = std::log(ds.resp[n].maxspent + 0.01);
-   }
-   
-   // dimensions ..................
-   int Rk=R/keep;
-   int mkeep;
-   int m=1;//Z.n_cols; - no covariates for now
-   
-   // start values ..................
-   mat MU      = Bbar;
-   mat SIGMA   = eye(p,p);  
-   mat Lprior  = trimatu(chol(SIGMA));
-   ec_fast::MVNPriorCache prior_cache;
-   prior_cache.update(vectorise(MU), Lprior);
-   ec_fast::ULWork ul_work;
-   ul_work.init(p, N, Bbar);
-   
-   // tuning ..................
-   arma::vec stay(N);
-   arma::vec stay_total(N);
-   stay.fill(0);
-   stay_total.fill(0);
-   
-   int tunecounter = 0;
-   vec tunes = ones<vec>(N)*steptunestart;
-   double currentRR=0;
-   
-   // initial log likelihood ..................
-   vec ll_olds(N);
-   vec lp_olds(N);
-   std::vector<double> work(p);
-   for(int n=0; n<N; n++){
-     ll_olds(n) = ec_fast::vdl_e_fast(theta_temp.colptr(n), ds.resp[n], p);
-     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
-   }
-   
-   // draw storage ..................
-   cube thetaDraw(p,N,Rk);
-   cube SIGMADraw(p,p,Rk);
-   
-   vec  loglike = zeros<vec>(Rk);
-   vec  logpost = zeros<vec>(Rk);
-   mat  MUDraw(Rk,p*m);  
-   arma::vec rrate(Rk);
-   
-   // loop ..................    
-   startMcmcTimer();
-   
-   for(int ir=0; ir<R; ir++){
-     Rcpp::checkUserInterrupt();
-     
-     // upper level *********
-     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
-     prior_cache.update(vectorise(MU), Lprior);
-     
-     // n loop  *********
-     ec_fast::rwmh_step_fast<true>(
-       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
-       [p](int /*n*/, double const* th, ec_fast::RespData const& d) {
-         return ec_fast::vdl_e_fast(th, d, p);
-       });
-     
-     // tuning stuff ..................
-     tunecounter+=1; // update counter within tune interval
-     
-     //rejection rate in window
-     if(tunecounter>=tuneinterval){
-       
-       //just for progress output
-       currentRR=mean(stay/tunecounter); 
-       //tune within tune range
-       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
-         mh_tuner(tunes,stay/tunecounter);
-       }
-       
-       //reset
-       tunecounter=0;
-       stay_total+=stay;
-       stay.fill(0);
-     }
-     // end of loop
-     
-     
-     // save draws  ..................
-     if((ir+1)%keep==0){
-       mkeep = (ir+1)/keep-1;
-       thetaDraw.slice(mkeep)      = theta_temp;
-       MUDraw.row(mkeep)           = trans(vectorise(MU,0));
-       SIGMADraw.slice(mkeep)      = SIGMA;
-       loglike(mkeep)              = sum(ll_olds);
-       logpost(mkeep)              = sum(ll_olds)+sum(lp_olds);
-       rrate(mkeep)                = currentRR;
-     }
-     
-     // display progress  ..................
-     if((ir+1)%progressinterval==0){
-       infoMcmcTimerRRLL(ir,R,currentRR,sum(ll_olds));
-     }
-     
-   }
-   endMcmcTimer();
-   
-   //return draws  ..................
-   return List::create(
-     Named("thetaDraw")      = thetaDraw,
-     Named("MUDraw")         = MUDraw,
-     Named("SIGMADraw")      = SIGMADraw,
-     Named("loglike")        = loglike,
-     Named("logpost")        = logpost,
-     Named("reject")         = rrate,
-     Named("RRs")            = stay_total/R);
- }
+// [[Rcpp::export]]
+List loop_vd2_RWMH(vec const& XX,
+                   vec const& PP,
+                   mat const& AA,
+                   uvec const& nalts,
+                   vec const& sumpxs,
+                   ivec const& ntasks,
+                   ivec const& xfr,
+                   ivec const& xto,
+                   ivec const& lfr,
+                   ivec const& lto,
+                   int p, int N,
+                   int R, int keep,
+                   mat const& Bbar, mat const& A, double nu, mat const& V,
+                   int tuneinterval = 30, double steptunestart = 0.5, int tunelength = 10000, int tunestart = 500,
+                   int progressinterval = 100, int cores = 1,
+                   std::string sampler = "rwmh", double min_osg = 0.0) {
+  return ec_fast::run_vd_mcmc<true, 0, false, false>(
+    XX, PP, AA, nullptr, nullptr, nalts, sumpxs, ntasks, xfr, xto, lfr, lto,
+    p, N, R, keep, Bbar, A, nu, V,
+    tuneinterval, steptunestart, tunelength, tunestart,
+    progressinterval, cores, ec_fast::parse_sampler(sampler), min_osg);
+}
 
 
 
@@ -2059,144 +1429,29 @@ vec ddsrLL(mat const& Theta,
 
 
 
- // [[Rcpp::export]]
- List loop_vdn_RWMH( vec const& XX, 
-                     vec const& PP,
-                     mat const& AA,
-                     uvec const& nalts,
-                     vec const& sumpxs,  
-                     ivec const& ntasks,  
-                     ivec const& xfr,  
-                     ivec const& xto,  
-                     ivec const& lfr,  
-                     ivec const& lto,
-                     int p, int N,
-                     int R, int keep, // MCMC parameters draws and keep interval
-                     mat const& Bbar, mat const& A, double nu, mat const& V, //Prior
-                     int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
-                     int progressinterval=100, int cores=1){ //report interval
-   
-   ec_fast::RespDataset ds;
-   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs);
-   auto rngs = ec_fast::make_indexed_rngs(N);
-   
-   //initialize i-parameters
-   arma::mat theta_temp(p,N); // container of current betas for all i
-   theta_temp.fill(0);
-   
-   for(int n=0; n<N; n++){
-     theta_temp(p-1, n) = std::log(ds.resp[n].maxspent + 0.01);
-   }
-   
-   // dimensions ..................
-   int Rk=R/keep;
-   int mkeep;
-   int m=1;//Z.n_cols; - no covariates for now
-   
-   // start values ..................
-   mat MU      = Bbar;
-   mat SIGMA   = eye(p,p);  
-   mat Lprior  = trimatu(chol(SIGMA));
-   ec_fast::MVNPriorCache prior_cache;
-   prior_cache.update(vectorise(MU), Lprior);
-   ec_fast::ULWork ul_work;
-   ul_work.init(p, N, Bbar);
-   
-   // tuning ..................
-   arma::vec stay(N);
-   arma::vec stay_total(N);
-   stay.fill(0);
-   stay_total.fill(0);
-   
-   int tunecounter = 0;
-   vec tunes = ones<vec>(N)*steptunestart;
-   double currentRR=0;
-   
-   // initial log likelihood ..................
-   vec ll_olds(N);
-   vec lp_olds(N);
-   std::vector<double> work(p);
-   for(int n=0; n<N; n++){
-     ll_olds(n) = ec_fast::vdl_n_fast(theta_temp.colptr(n), ds.resp[n], p);
-     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
-   }
-   
-   // draw storage ..................
-   cube thetaDraw(p,N,Rk);
-   cube SIGMADraw(p,p,Rk);
-   
-   vec  loglike = zeros<vec>(Rk);
-   vec  logpost = zeros<vec>(Rk);
-   mat  MUDraw(Rk,p*m);  
-   arma::vec rrate(Rk);
-   
-   // loop ..................    
-   startMcmcTimer();
-   
-   for(int ir=0; ir<R; ir++){
-     Rcpp::checkUserInterrupt();
-     
-     // upper level *********
-     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
-     prior_cache.update(vectorise(MU), Lprior);
-     
-     // n loop  *********
-     ec_fast::rwmh_step_fast<true>(
-       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
-       [p](int /*n*/, double const* th, ec_fast::RespData const& d) {
-         return ec_fast::vdl_n_fast(th, d, p);
-       });
-     
-     // tuning stuff ..................
-     tunecounter+=1; // update counter within tune interval
-     
-     //rejection rate in window
-     if(tunecounter>=tuneinterval){
-       
-       //just for progress output
-       currentRR=mean(stay/tunecounter); 
-       //tune within tune range
-       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
-         mh_tuner(tunes,stay/tunecounter);
-       }
-       
-       //reset
-       tunecounter=0;
-       stay_total+=stay;
-       stay.fill(0);
-     }
-     // end of loop
-     
-     
-     // save draws  ..................
-     if((ir+1)%keep==0){
-       mkeep = (ir+1)/keep-1;
-       thetaDraw.slice(mkeep)      = theta_temp;
-       MUDraw.row(mkeep)           = trans(vectorise(MU,0));
-       SIGMADraw.slice(mkeep)      = SIGMA;
-       loglike(mkeep)              = sum(ll_olds);
-       logpost(mkeep)              = sum(ll_olds)+sum(lp_olds);
-       rrate(mkeep)                = currentRR;
-     }
-     
-     // display progress  ..................
-     if((ir+1)%progressinterval==0){
-       infoMcmcTimerRRLL(ir,R,currentRR,sum(ll_olds));
-     }
-     
-   }
-   endMcmcTimer();
-   
-   //return draws  ..................
-   return List::create(
-     Named("thetaDraw")      = thetaDraw,
-     Named("MUDraw")         = MUDraw,
-     Named("SIGMADraw")      = SIGMADraw,
-     Named("loglike")        = loglike,
-     Named("logpost")        = logpost,
-     Named("reject")         = rrate,
-     Named("RRs")            = stay_total/R);
- }
+// [[Rcpp::export]]
+List loop_vdn_RWMH(vec const& XX,
+                   vec const& PP,
+                   mat const& AA,
+                   uvec const& nalts,
+                   vec const& sumpxs,
+                   ivec const& ntasks,
+                   ivec const& xfr,
+                   ivec const& xto,
+                   ivec const& lfr,
+                   ivec const& lto,
+                   int p, int N,
+                   int R, int keep,
+                   mat const& Bbar, mat const& A, double nu, mat const& V,
+                   int tuneinterval = 30, double steptunestart = 0.5, int tunelength = 10000, int tunestart = 500,
+                   int progressinterval = 100, int cores = 1,
+                   std::string sampler = "rwmh", double min_osg = 0.0) {
+  return ec_fast::run_vd_mcmc<false, 0, false, false>(
+    XX, PP, AA, nullptr, nullptr, nalts, sumpxs, ntasks, xfr, xto, lfr, lto,
+    p, N, R, keep, Bbar, A, nu, V,
+    tuneinterval, steptunestart, tunelength, tunestart,
+    progressinterval, cores, ec_fast::parse_sampler(sampler), min_osg);
+}
 
 
 
@@ -2476,348 +1731,58 @@ vec ddsrLL(mat const& Theta,
  //loop_vdrs2_RWMH
  
  
- // [[Rcpp::export]]
-  List loop_vdsr_n_RWMH( vec const& XX, 
-                       vec const& PP,
-                       mat const& AA,
-                       mat const& AAf,
-                       imat const& tauconst,
-                       uvec const& nalts,
-                       vec const& sumpxs,  
-                       ivec const& ntasks,  
-                       ivec const& xfr,  
-                       ivec const& xto,  
-                       ivec const& lfr,  
-                       ivec const& lto,
-                       int p, int N,
-                       int R, int keep, // MCMC parameters draws and keep interval
-                       mat const& Bbar, mat const& A, double nu, mat const& V, //Prior
-                       int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
-                       int progressinterval=100, int cores=1){ //report interval
-   
-   ec_fast::RespDataset ds;
-   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs, &AAf, true);
-   auto rngs = ec_fast::make_indexed_rngs(N);
-   
-   //initialize i-parameters
-   arma::mat theta_temp(p,N); // container of current betas for all i
-   theta_temp.fill(0);
-   
-   for(int n=0; n<N; n++){
-     theta_temp(p-1, n) = std::log(ds.resp[n].maxspent + 0.01);
-   }
-   
-   // dimensions ..................
-   int Rk=R/keep;
-   int mkeep;
-   int m=1;//Z.n_cols; - no covariates for now
-   int K=tauconst.n_rows;
-   
-   // start values ..................
-   mat MU      = Bbar;
-   mat SIGMA   = eye(p,p);  
-   mat Lprior  = trimatu(chol(SIGMA));
-   ec_fast::MVNPriorCache prior_cache;
-   prior_cache.update(vectorise(MU), Lprior);
-   ec_fast::ULWork ul_work;
-   ul_work.init(p, N, Bbar);
-   imat tauis   = tauconst;
-   vec delta(K); delta.fill(0.5);
-   
-   // tuning ..................
-   arma::vec stay(N);
-   arma::vec stay_total(N);
-   stay.fill(0);
-   stay_total.fill(0);
-   
-   int tunecounter = 0;
-   vec tunes = ones<vec>(N)*steptunestart;
-   double currentRR=0;
-   
-   
-   // initial log likelihood ..................
-   vec ll_olds(N);
-   vec lp_olds(N);
-   std::vector<double> work(p);
-   for(int n=0; n<N; n++){
-     ll_olds(n) = ec_fast::vdl_sr_n_fast(theta_temp.colptr(n), tauis.colptr(n), ds.resp[n], p);
-     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
-   }
-   
-   // draw storage ..................
-   cube thetaDraw(p,N,Rk);
-   cube SIGMADraw(p,p,Rk);
-   icube tauDraw(K,N,Rk);
-   
-   vec  loglike = zeros<vec>(Rk);
-   vec  logpost = zeros<vec>(Rk);
-   mat  MUDraw(Rk,p*m);  
-   mat  deltaDraw(Rk,K);  
-   
-   mat  loglikeM = zeros<mat>(N,Rk);
-   arma::vec rrate(Rk);
-   
-
-   // loop ..................    
-   startMcmcTimer();
-   
-   for(int ir=0; ir<R; ir++){
-     Rcpp::checkUserInterrupt();
-     
-     // upper level *********
-     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
-     prior_cache.update(vectorise(MU), Lprior);
-     
-     
-     // n loop  *********
-     //theta
-     ec_fast::rwmh_step_fast<true>(
-       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
-       [&tauis, p](int n, double const* th, ec_fast::RespData const& d) {
-         return ec_fast::vdl_sr_n_fast(th, tauis.colptr(n), d, p);
-       });
-     
-     if(ir>1000){
-       //tau
-       ec_fast::draw_vd_tau_fast<false, false>(
-         ll_olds, tauis, theta_temp, nullptr, tauconst, delta, ds, rngs, p, N, cores);
-       
-       // delta_tau
-       drawdelta(delta, tauis, K, N, cores);
-     }
-     
-     // tuning stuff ..................
-     tunecounter+=1; // update counter within tune interval
-     
-     //rejection rate in window
-     if(tunecounter>=tuneinterval){
-       
-       //just for progress output
-       currentRR=mean(stay/tunecounter); 
-       //tune within tune range
-       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
-         mh_tuner(tunes,stay/tunecounter);
-       }
-       
-       //reset
-       tunecounter=0;
-       stay_total+=stay;
-       stay.fill(0);
-     }
-     // end of loop
-     
-     
-     // save draws  ..................
-     if((ir+1)%keep==0){
-       
-       mkeep = (ir+1)/keep-1;
-       thetaDraw.slice(mkeep)      = theta_temp;
-       
-       
-       tauDraw.slice(mkeep)        = tauis;
-       MUDraw.row(mkeep)           = trans(vectorise(MU,0));
-       deltaDraw.row(mkeep)        = trans(delta);
-       SIGMADraw.slice(mkeep)      = SIGMA;
-       loglike(mkeep)              = sum(ll_olds);
-       logpost(mkeep)              = sum(ll_olds)+sum(lp_olds);
-       rrate(mkeep)                = currentRR;
-       
-       loglikeM.col(mkeep) =ll_olds;
-     }
-     
-     // display progress  ..................
-     if((ir+1)%progressinterval==0){
-       infoMcmcTimerRRLL(ir,R,currentRR,sum(ll_olds));
-     }
-     
-   }
-   endMcmcTimer();
-   
-   //return draws  ..................
-   return List::create(
-     Named("thetaDraw")      = thetaDraw,
-     Named("MUDraw")         = MUDraw,
-     Named("SIGMADraw")      = SIGMADraw,
-     Named("tauDraw")        = tauDraw,
-     Named("deltaDraw")      = deltaDraw,
-     Named("loglike")        = loglike,
-     Named("loglikeM")       = loglikeM,
-     Named("logpost")        = logpost,
-     Named("reject")         = rrate,
-     Named("RRs")            = stay_total/R);
- }
+// [[Rcpp::export]]
+List loop_vdsr_n_RWMH(vec const& XX,
+                      vec const& PP,
+                      mat const& AA,
+                      mat const& AAf,
+                      imat const& tauconst,
+                      uvec const& nalts,
+                      vec const& sumpxs,
+                      ivec const& ntasks,
+                      ivec const& xfr,
+                      ivec const& xto,
+                      ivec const& lfr,
+                      ivec const& lto,
+                      int p, int N,
+                      int R, int keep,
+                      mat const& Bbar, mat const& A, double nu, mat const& V,
+                      int tuneinterval = 30, double steptunestart = 0.5, int tunelength = 10000, int tunestart = 500,
+                      int progressinterval = 100, int cores = 1,
+                      std::string sampler = "rwmh", double min_osg = 0.0) {
+  return ec_fast::run_vd_mcmc<false, 0, true, false>(
+    XX, PP, AA, &AAf, &tauconst, nalts, sumpxs, ntasks, xfr, xto, lfr, lto,
+    p, N, R, keep, Bbar, A, nu, V,
+    tuneinterval, steptunestart, tunelength, tunestart,
+    progressinterval, cores, ec_fast::parse_sampler(sampler), min_osg);
+}
 
  
- // [[Rcpp::export]]
- List loop_vdsr_e_RWMH( vec const& XX, 
-                        vec const& PP,
-                        mat const& AA,
-                        mat const& AAf,
-                        imat const& tauconst,
-                        uvec const& nalts,
-                        vec const& sumpxs,  
-                        ivec const& ntasks,  
-                        ivec const& xfr,  
-                        ivec const& xto,  
-                        ivec const& lfr,  
-                        ivec const& lto,
-                        int p, int N,
-                        int R, int keep, // MCMC parameters draws and keep interval
-                        mat const& Bbar, mat const& A, double nu, mat const& V, //Prior
-                        int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
-                        int progressinterval=100, int cores=1){ //report interval
-   
-   ec_fast::RespDataset ds;
-   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs, &AAf, true);
-   auto rngs = ec_fast::make_indexed_rngs(N);
-   
-   //initialize i-parameters
-   arma::mat theta_temp(p,N); // container of current betas for all i
-   theta_temp.fill(0);
-   
-   for(int n=0; n<N; n++){
-     theta_temp(p-1, n) = std::log(ds.resp[n].maxspent + 0.01);
-   }
-   
-   // dimensions ..................
-   int Rk=R/keep;
-   int mkeep;
-   int m=1;//Z.n_cols; - no covariates for now
-   int K=tauconst.n_rows;
-   
-   // start values ..................
-   mat MU      = Bbar;
-   mat SIGMA   = eye(p,p);  
-   mat Lprior  = trimatu(chol(SIGMA));
-   ec_fast::MVNPriorCache prior_cache;
-   prior_cache.update(vectorise(MU), Lprior);
-   ec_fast::ULWork ul_work;
-   ul_work.init(p, N, Bbar);
-   imat tauis   = tauconst;
-   vec delta(K); delta.fill(0.5);
-   
-   // tuning ..................
-   arma::vec stay(N);
-   arma::vec stay_total(N);
-   stay.fill(0);
-   stay_total.fill(0);
-   
-   int tunecounter = 0;
-   vec tunes = ones<vec>(N)*steptunestart;
-   double currentRR=0;
-   
-   
-   // initial log likelihood ..................
-   vec ll_olds(N);
-   vec lp_olds(N);
-   std::vector<double> work(p);
-   for(int n=0; n<N; n++){
-     ll_olds(n) = ec_fast::vdl_sr_e_fast(theta_temp.colptr(n), tauis.colptr(n), ds.resp[n], p);
-     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
-   }
-   
-   // draw storage ..................
-   cube thetaDraw(p,N,Rk);
-   cube SIGMADraw(p,p,Rk);
-   icube tauDraw(K,N,Rk);
-   
-   vec  loglike = zeros<vec>(Rk);
-   vec  logpost = zeros<vec>(Rk);
-   mat  MUDraw(Rk,p*m);  
-   mat  deltaDraw(Rk,K);  
-   
-   mat  loglikeM = zeros<mat>(N,Rk);
-   arma::vec rrate(Rk);
-   
-
-   // loop ..................    
-   startMcmcTimer();
-   
-   for(int ir=0; ir<R; ir++){
-     Rcpp::checkUserInterrupt();
-     
-     // upper level *********
-     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
-     prior_cache.update(vectorise(MU), Lprior);
-     
-     
-     // n loop  *********
-     //theta
-     ec_fast::rwmh_step_fast<true>(
-       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
-       [&tauis, p](int n, double const* th, ec_fast::RespData const& d) {
-         return ec_fast::vdl_sr_e_fast(th, tauis.colptr(n), d, p);
-       });
-     
-     if(ir>1000){
-       //tau
-       ec_fast::draw_vd_tau_fast<true, false>(
-         ll_olds, tauis, theta_temp, nullptr, tauconst, delta, ds, rngs, p, N, cores);
-       
-       // delta_tau
-       drawdelta(delta, tauis, K, N, cores);
-     }
-     
-     // tuning stuff ..................
-     tunecounter+=1; // update counter within tune interval
-     
-     //rejection rate in window
-     if(tunecounter>=tuneinterval){
-       
-       //just for progress output
-       currentRR=mean(stay/tunecounter); 
-       //tune within tune range
-       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
-         mh_tuner(tunes,stay/tunecounter);
-       }
-       
-       //reset
-       tunecounter=0;
-       stay_total+=stay;
-       stay.fill(0);
-     }
-     // end of loop
-     
-     
-     // save draws  ..................
-     if((ir+1)%keep==0){
-       
-       mkeep = (ir+1)/keep-1;
-       thetaDraw.slice(mkeep)      = theta_temp;
-       
-       
-       tauDraw.slice(mkeep)        = tauis;
-       MUDraw.row(mkeep)           = trans(vectorise(MU,0));
-       deltaDraw.row(mkeep)        = trans(delta);
-       SIGMADraw.slice(mkeep)      = SIGMA;
-       loglike(mkeep)              = sum(ll_olds);
-       logpost(mkeep)              = sum(ll_olds)+sum(lp_olds);
-       rrate(mkeep)                = currentRR;
-       
-       loglikeM.col(mkeep) =ll_olds;
-     }
-     
-     // display progress  ..................
-     if((ir+1)%progressinterval==0){
-       infoMcmcTimerRRLL(ir,R,currentRR,sum(ll_olds));
-     }
-     
-   }
-   endMcmcTimer();
-   
-   //return draws  ..................
-   return List::create(
-     Named("thetaDraw")      = thetaDraw,
-     Named("MUDraw")         = MUDraw,
-     Named("SIGMADraw")      = SIGMADraw,
-     Named("tauDraw")        = tauDraw,
-     Named("deltaDraw")      = deltaDraw,
-     Named("loglike")        = loglike,
-     Named("loglikeM")       = loglikeM,
-     Named("logpost")        = logpost,
-     Named("reject")         = rrate,
-     Named("RRs")            = stay_total/R);
- }
+// [[Rcpp::export]]
+List loop_vdsr_e_RWMH(vec const& XX,
+                      vec const& PP,
+                      mat const& AA,
+                      mat const& AAf,
+                      imat const& tauconst,
+                      uvec const& nalts,
+                      vec const& sumpxs,
+                      ivec const& ntasks,
+                      ivec const& xfr,
+                      ivec const& xto,
+                      ivec const& lfr,
+                      ivec const& lto,
+                      int p, int N,
+                      int R, int keep,
+                      mat const& Bbar, mat const& A, double nu, mat const& V,
+                      int tuneinterval = 30, double steptunestart = 0.5, int tunelength = 10000, int tunestart = 500,
+                      int progressinterval = 100, int cores = 1,
+                      std::string sampler = "rwmh", double min_osg = 0.0) {
+  return ec_fast::run_vd_mcmc<true, 0, true, false>(
+    XX, PP, AA, &AAf, &tauconst, nalts, sumpxs, ntasks, xfr, xto, lfr, lto,
+    p, N, R, keep, Bbar, A, nu, V,
+    tuneinterval, steptunestart, tunelength, tunestart,
+    progressinterval, cores, ec_fast::parse_sampler(sampler), min_osg);
+}
  
 
 
@@ -2975,409 +1940,57 @@ vec ddsrLL(mat const& Theta,
 
 
 
- // [[Rcpp::export]]
- List loop_vdsrpr_n_RWMH( vec const& XX, 
+// [[Rcpp::export]]
+List loop_vdsrpr_n_RWMH(vec const& XX,
                         vec const& PP,
                         mat const& AA,
                         mat const& AAf,
                         imat const& tauconst,
                         uvec const& nalts,
-                        vec const& sumpxs,  
-                        ivec const& ntasks,  
-                        ivec const& xfr,  
-                        ivec const& xto,  
-                        ivec const& lfr,  
+                        vec const& sumpxs,
+                        ivec const& ntasks,
+                        ivec const& xfr,
+                        ivec const& xto,
+                        ivec const& lfr,
                         ivec const& lto,
                         int p, int N,
-                        int R, int keep, // MCMC parameters draws and keep interval
-                        mat const& Bbar, mat const& A, double nu, mat const& V, //Prior
-                        int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
-                        int progressinterval=100, int cores=1){ //report interval
-   
-   ec_fast::RespDataset ds;
-   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs, &AAf, true);
-   auto rngs = ec_fast::make_indexed_rngs(N);
-   
-   //initialize i-parameters
-   arma::mat theta_temp(p,N); // container of current betas for all i
-   theta_temp.fill(0);
-   
-   for(int n=0; n<N; n++){
-     theta_temp(p-1, n) = std::log(ds.resp[n].maxspent + 0.01);
-   }
-   
-   // dimensions ..................
-   int Rk=R/keep;
-   int mkeep;
-   int m=1;//Z.n_cols; - no covariates for now
-   int K=tauconst.n_rows;
-   
-   // start values ..................
-   mat MU      = Bbar;
-   mat SIGMA   = eye(p,p);  
-   mat Lprior  = trimatu(chol(SIGMA));
-   ec_fast::MVNPriorCache prior_cache;
-   prior_cache.update(vectorise(MU), Lprior);
-   ec_fast::ULWork ul_work;
-   ul_work.init(p, N, Bbar);
-   imat tauis   = tauconst;
-   vec delta(K); delta.fill(0.5);
-   
-   vec tau_prs(N);
-   for(int n=0; n<N; n++){
-     tau_prs(n) = (ds.resp[n].maxpaid > 0.0) ? (ds.resp[n].log_maxpaid + 0.1) : 0.0;
-   }
-   double pr_mean = mean(tau_prs);
-   double pr_sd = 1;
-   
-   // tuning ..................
-   arma::vec stay(N);
-   arma::vec stay_total(N);
-   stay.fill(0);
-   stay_total.fill(0);
-   
-   arma::vec stay_prscr(N);
-   stay_prscr.fill(0);
-   arma::vec pricetunes(N);
-   pricetunes.fill(.1);
-   
-   
-   int tunecounter = 0;
-   vec tunes = ones<vec>(N)*steptunestart;
-   double currentRR=0;
-   
-   
-   // initial log likelihood ..................
-   vec ll_olds(N);
-   vec lp_olds(N);
-   std::vector<double> work(p);
-   for(int n=0; n<N; n++){
-     ll_olds(n) = ec_fast::vdl_srpr_n_fast(theta_temp.colptr(n), tauis.colptr(n), tau_prs(n), ds.resp[n], p);
-     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
-   }
-   
-   // draw storage ..................
-   cube thetaDraw(p,N,Rk);
-   cube SIGMADraw(p,p,Rk);
-   icube tauDraw(K,N,Rk);
-   
-   vec  loglike = zeros<vec>(Rk);
-   vec  logpost = zeros<vec>(Rk);
-   mat  MUDraw(Rk,p*m);  
-   mat  deltaDraw(Rk,K);  
-   mat  pricescreenPriorDraw(Rk,2);
-   mat  tau_pr_draw(N,Rk);
-   
-   mat  loglikeM = zeros<mat>(N,Rk);
-   arma::vec rrate(Rk);
-   
+                        int R, int keep,
+                        mat const& Bbar, mat const& A, double nu, mat const& V,
+                        int tuneinterval = 30, double steptunestart = 0.5, int tunelength = 10000, int tunestart = 500,
+                        int progressinterval = 100, int cores = 1,
+                        std::string sampler = "rwmh", double min_osg = 0.0) {
+  return ec_fast::run_vd_mcmc<false, 0, true, true>(
+    XX, PP, AA, &AAf, &tauconst, nalts, sumpxs, ntasks, xfr, xto, lfr, lto,
+    p, N, R, keep, Bbar, A, nu, V,
+    tuneinterval, steptunestart, tunelength, tunestart,
+    progressinterval, cores, ec_fast::parse_sampler(sampler), min_osg);
+}
 
-   // loop ..................    
-   startMcmcTimer();
-   
-   for(int ir=0; ir<R; ir++){
-     Rcpp::checkUserInterrupt();
-     
-     // upper level *********
-     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
-     prior_cache.update(vectorise(MU), Lprior);
-     
-     
-     // n loop  *********
-     //theta
-     ec_fast::rwmh_step_fast<true>(
-       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
-       [&tauis, &tau_prs, p](int n, double const* th, ec_fast::RespData const& d) {
-         return ec_fast::vdl_srpr_n_fast(th, tauis.colptr(n), tau_prs(n), d, p);
-       });
-     
-     if(ir>1000){
-       //tau
-       ec_fast::draw_vd_tau_fast<false, true>(
-         ll_olds, tauis, theta_temp, &tau_prs, tauconst, delta, ds, rngs, p, N, cores);
-       
-       // delta_tau
-       drawdelta(delta, tauis, K, N, cores);
-       
-       //update price screening
-       ec_fast::taupr_step_fast(
-         ll_olds, tau_prs, pr_mean, pr_sd, stay_prscr, pricetunes, ds, rngs, N, cores,
-         [&theta_temp, &tauis, p](int n, double cand_pr, ec_fast::RespData const& d) {
-           return ec_fast::vdl_srpr_n_fast(theta_temp.colptr(n), tauis.colptr(n), cand_pr, d, p);
-         });
-       
-       //price screening upper level mu_0, nu, alph, bet
-       ULnormnorm(pr_mean, pr_sd,
-                  tau_prs,
-                  0.0, 0.01, 3.0, 3.0);
-     }
-     
-     // tuning stuff ..................
-     tunecounter+=1; // update counter within tune interval
-     
-     //rejection rate in window
-     if(tunecounter>=tuneinterval){
-       
-       //just for progress output
-       currentRR=mean(stay/tunecounter); 
-       //tune within tune range
-       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
-         mh_tuner(tunes,stay/tunecounter);
-         if(ir > 1000 + tuneinterval){
-           mh_tuner(pricetunes,stay_prscr/tunecounter);
-         }
-       }
-       
-       //reset
-       tunecounter=0;
-       stay_total+=stay;
-       stay.fill(0);
-       stay_prscr.fill(0);
-     }
-     // end of loop
-     
-     // save draws  ..................
-     if((ir+1)%keep==0){
-       mkeep = (ir+1)/keep-1;
-       thetaDraw.slice(mkeep)      = theta_temp;
-       tauDraw.slice(mkeep)        = tauis;
-       MUDraw.row(mkeep)           = trans(vectorise(MU,0));
-       deltaDraw.row(mkeep)        = trans(delta);
-       SIGMADraw.slice(mkeep)      = SIGMA;
-       loglike(mkeep)              = sum(ll_olds);
-       logpost(mkeep)              = sum(ll_olds)+sum(lp_olds);
-       rrate(mkeep)                = currentRR;
-       tau_pr_draw.col(mkeep)        = tau_prs;
-       pricescreenPriorDraw(mkeep,0) = pr_mean;
-       pricescreenPriorDraw(mkeep,1) = pr_sd;
-       loglikeM.col(mkeep) =ll_olds;
-     }
-     
-     // display progress  ..................
-     if((ir+1)%progressinterval==0){
-       infoMcmcTimerRRLL(ir,R,currentRR,sum(ll_olds));
-     }
-     
-   }
-   endMcmcTimer();
-   
-   //return draws  ..................
-   return List::create(
-     Named("thetaDraw")      = thetaDraw,
-     Named("MUDraw")         = MUDraw,
-     Named("SIGMADraw")      = SIGMADraw,
-     Named("tauDraw")        = tauDraw,
-     Named("deltaDraw")      = deltaDraw,
-     Named("tau_pr_draw")    = tau_pr_draw,
-     Named("prscreenMuSigDraw")  = pricescreenPriorDraw,
-     Named("loglike")        = loglike,
-     Named("loglikeM")       = loglikeM,
-     Named("logpost")        = logpost,
-     Named("reject")         = rrate,
-     Named("RRs")            = stay_total/R);
- }
-
- // [[Rcpp::export]]
- List loop_vdsrpr_e_RWMH( vec const& XX, 
-                          vec const& PP,
-                          mat const& AA,
-                          mat const& AAf,
-                          imat const& tauconst,
-                          uvec const& nalts,
-                          vec const& sumpxs,  
-                          ivec const& ntasks,  
-                          ivec const& xfr,  
-                          ivec const& xto,  
-                          ivec const& lfr,  
-                          ivec const& lto,
-                          int p, int N,
-                          int R, int keep, // MCMC parameters draws and keep interval
-                          mat const& Bbar, mat const& A, double nu, mat const& V, //Prior
-                          int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
-                          int progressinterval=100, int cores=1){ //report interval
-   
-   ec_fast::RespDataset ds;
-   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs, &AAf, true);
-   auto rngs = ec_fast::make_indexed_rngs(N);
-   
-   //initialize i-parameters
-   arma::mat theta_temp(p,N); // container of current betas for all i
-   theta_temp.fill(0);
-   
-   for(int n=0; n<N; n++){
-     theta_temp(p-1, n) = std::log(ds.resp[n].maxspent + 0.01);
-   }
-   
-   // dimensions ..................
-   int Rk=R/keep;
-   int mkeep;
-   int m=1;//Z.n_cols; - no covariates for now
-   int K=tauconst.n_rows;
-   
-   // start values ..................
-   mat MU      = Bbar;
-   mat SIGMA   = eye(p,p);  
-   mat Lprior  = trimatu(chol(SIGMA));
-   ec_fast::MVNPriorCache prior_cache;
-   prior_cache.update(vectorise(MU), Lprior);
-   ec_fast::ULWork ul_work;
-   ul_work.init(p, N, Bbar);
-   imat tauis   = tauconst;
-   vec delta(K); delta.fill(0.5);
-   
-   vec tau_prs(N);
-   for(int n=0; n<N; n++){
-     tau_prs(n) = (ds.resp[n].maxpaid > 0.0) ? (ds.resp[n].log_maxpaid + 0.1) : 0.0;
-   }
-   double pr_mean = mean(tau_prs);
-   double pr_sd = 1;
-   
-   // tuning ..................
-   arma::vec stay(N);
-   arma::vec stay_total(N);
-   stay.fill(0);
-   stay_total.fill(0);
-   
-   arma::vec stay_prscr(N);
-   stay_prscr.fill(0);
-   arma::vec pricetunes(N);
-   pricetunes.fill(.1);
-   
-   
-   int tunecounter = 0;
-   vec tunes = ones<vec>(N)*steptunestart;
-   double currentRR=0;
-   
-   
-   // initial log likelihood ..................
-   vec ll_olds(N);
-   vec lp_olds(N);
-   std::vector<double> work(p);
-   for(int n=0; n<N; n++){
-     ll_olds(n) = ec_fast::vdl_srpr_e_fast(theta_temp.colptr(n), tauis.colptr(n), tau_prs(n), ds.resp[n], p);
-     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
-   }
-   
-   // draw storage ..................
-   cube thetaDraw(p,N,Rk);
-   cube SIGMADraw(p,p,Rk);
-   icube tauDraw(K,N,Rk);
-   
-   vec  loglike = zeros<vec>(Rk);
-   vec  logpost = zeros<vec>(Rk);
-   mat  MUDraw(Rk,p*m);  
-   mat  deltaDraw(Rk,K);  
-   mat  pricescreenPriorDraw(Rk,2);
-   mat  tau_pr_draw(N,Rk);
-   
-   mat  loglikeM = zeros<mat>(N,Rk);
-   arma::vec rrate(Rk);
-   
-
-   // loop ..................    
-   startMcmcTimer();
-   
-   for(int ir=0; ir<R; ir++){
-     Rcpp::checkUserInterrupt();
-     
-     // upper level *********
-     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
-     prior_cache.update(vectorise(MU), Lprior);
-     
-     
-     // n loop  *********
-     //theta
-     ec_fast::rwmh_step_fast<true>(
-       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
-       [&tauis, &tau_prs, p](int n, double const* th, ec_fast::RespData const& d) {
-         return ec_fast::vdl_srpr_e_fast(th, tauis.colptr(n), tau_prs(n), d, p);
-       });
-     
-     if(ir>1000){
-       //tau
-       ec_fast::draw_vd_tau_fast<true, true>(
-         ll_olds, tauis, theta_temp, &tau_prs, tauconst, delta, ds, rngs, p, N, cores);
-       
-       // delta_tau
-       drawdelta(delta, tauis, K, N, cores);
-       
-       //update price screening
-       ec_fast::taupr_step_fast(
-         ll_olds, tau_prs, pr_mean, pr_sd, stay_prscr, pricetunes, ds, rngs, N, cores,
-         [&theta_temp, &tauis, p](int n, double cand_pr, ec_fast::RespData const& d) {
-           return ec_fast::vdl_srpr_e_fast(theta_temp.colptr(n), tauis.colptr(n), cand_pr, d, p);
-         });
-       
-       //price screening upper level mu_0, nu, alph, bet
-       ULnormnorm(pr_mean, pr_sd,
-                  tau_prs,
-                  0.0, 0.01, 3.0, 3.0);
-     }
-     
-     // tuning stuff ..................
-     tunecounter+=1; // update counter within tune interval
-     
-     //rejection rate in window
-     if(tunecounter>=tuneinterval){
-       
-       //just for progress output
-       currentRR=mean(stay/tunecounter); 
-       //tune within tune range
-       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
-         mh_tuner(tunes,stay/tunecounter);
-         if(ir > 1000 + tuneinterval){
-           mh_tuner(pricetunes,stay_prscr/tunecounter);
-         }
-       }
-       
-       //reset
-       tunecounter=0;
-       stay_total+=stay;
-       stay.fill(0);
-       stay_prscr.fill(0);
-     }
-     // end of loop
-     
-     // save draws  ..................
-     if((ir+1)%keep==0){
-       mkeep = (ir+1)/keep-1;
-       thetaDraw.slice(mkeep)      = theta_temp;
-       tauDraw.slice(mkeep)        = tauis;
-       MUDraw.row(mkeep)           = trans(vectorise(MU,0));
-       deltaDraw.row(mkeep)        = trans(delta);
-       SIGMADraw.slice(mkeep)      = SIGMA;
-       loglike(mkeep)              = sum(ll_olds);
-       logpost(mkeep)              = sum(ll_olds)+sum(lp_olds);
-       rrate(mkeep)                = currentRR;
-       tau_pr_draw.col(mkeep)        = tau_prs;
-       pricescreenPriorDraw(mkeep,0) = pr_mean;
-       pricescreenPriorDraw(mkeep,1) = pr_sd;
-       loglikeM.col(mkeep) =ll_olds;
-     }
-     
-     // display progress  ..................
-     if((ir+1)%progressinterval==0){
-       infoMcmcTimerRRLL(ir,R,currentRR,sum(ll_olds));
-     }
-     
-   }
-   endMcmcTimer();
-   
-   //return draws  ..................
-   return List::create(
-     Named("thetaDraw")      = thetaDraw,
-     Named("MUDraw")         = MUDraw,
-     Named("SIGMADraw")      = SIGMADraw,
-     Named("tauDraw")        = tauDraw,
-     Named("deltaDraw")      = deltaDraw,
-     Named("tau_pr_draw")    = tau_pr_draw,
-     Named("prscreenMuSigDraw")  = pricescreenPriorDraw,
-     Named("loglike")        = loglike,
-     Named("loglikeM")       = loglikeM,
-     Named("logpost")        = logpost,
-     Named("reject")         = rrate,
-     Named("RRs")            = stay_total/R);
- }
+// [[Rcpp::export]]
+List loop_vdsrpr_e_RWMH(vec const& XX,
+                        vec const& PP,
+                        mat const& AA,
+                        mat const& AAf,
+                        imat const& tauconst,
+                        uvec const& nalts,
+                        vec const& sumpxs,
+                        ivec const& ntasks,
+                        ivec const& xfr,
+                        ivec const& xto,
+                        ivec const& lfr,
+                        ivec const& lto,
+                        int p, int N,
+                        int R, int keep,
+                        mat const& Bbar, mat const& A, double nu, mat const& V,
+                        int tuneinterval = 30, double steptunestart = 0.5, int tunelength = 10000, int tunestart = 500,
+                        int progressinterval = 100, int cores = 1,
+                        std::string sampler = "rwmh", double min_osg = 0.0) {
+  return ec_fast::run_vd_mcmc<true, 0, true, true>(
+    XX, PP, AA, &AAf, &tauconst, nalts, sumpxs, ntasks, xfr, xto, lfr, lto,
+    p, N, R, keep, Bbar, A, nu, V,
+    tuneinterval, steptunestart, tunelength, tunestart,
+    progressinterval, cores, ec_fast::parse_sampler(sampler), min_osg);
+}
 
 
  // [[Rcpp::export]]
@@ -3592,145 +2205,29 @@ vec ddsrLL(mat const& Theta,
 
 
 
- // [[Rcpp::export]]
- List loop_vd_ss_RWMH( vec const& XX, 
-                       vec const& PP,
-                       mat const& AA,
-                       uvec const& nalts,
-                       vec const& sumpxs,  
-                       ivec const& ntasks,  
-                       ivec const& xfr,  
-                       ivec const& xto,  
-                       ivec const& lfr,  
-                       ivec const& lto,
-                       int p, int N,
-                       int R, int keep, // MCMC parameters draws and keep interval
-                       mat const& Bbar, mat const& A, double nu, mat const& V, //Prior
-                       int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
-                       int progressinterval=100, int cores=1){ //report interval
-   
-   ec_fast::RespDataset ds;
-   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs);
-   auto rngs = ec_fast::make_indexed_rngs(N);
-   
-   //initialize i-parameters
-   arma::mat theta_temp(p,N); // container of current betas for all i
-   theta_temp.fill(0);
-   
-   for(int n=0; n<N; n++){
-     theta_temp(p-1, n) = std::log(ds.resp[n].maxspent + 0.01);
-   }
-   theta_temp.row(p-4) += -3;
-   
-   // dimensions ..................
-   int Rk=R/keep;
-   int mkeep;
-   int m=1;//Z.n_cols; - no covariates for now
-   
-   // start values ..................
-   mat MU      = Bbar;
-   mat SIGMA   = eye(p,p);  
-   mat Lprior  = trimatu(chol(SIGMA));
-   ec_fast::MVNPriorCache prior_cache;
-   prior_cache.update(vectorise(MU), Lprior);
-   ec_fast::ULWork ul_work;
-   ul_work.init(p, N, Bbar);
-   
-   // tuning ..................
-   arma::vec stay(N);
-   arma::vec stay_total(N);
-   stay.fill(0);
-   stay_total.fill(0);
-   
-   int tunecounter = 0;
-   vec tunes = ones<vec>(N)*steptunestart;
-   double currentRR=0;
-   
-   // initial log likelihood ..................
-   vec ll_olds(N);
-   vec lp_olds(N);
-   std::vector<double> work(p);
-   for(int n=0; n<N; n++){
-     ll_olds(n) = ec_fast::vdl_ss_fast(theta_temp.colptr(n), ds.resp[n], p);
-     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
-   }
-   
-   // draw storage ..................
-   cube thetaDraw(p,N,Rk);
-   cube SIGMADraw(p,p,Rk);
-   
-   vec  loglike = zeros<vec>(Rk);
-   vec  logpost = zeros<vec>(Rk);
-   mat  MUDraw(Rk,p*m);  
-   arma::vec rrate(Rk);
-   
-   // loop ..................    
-   startMcmcTimer();
-   
-   for(int ir=0; ir<R; ir++){
-     Rcpp::checkUserInterrupt();
-     
-     // upper level *********
-     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
-     prior_cache.update(vectorise(MU), Lprior);
-     
-     // n loop  *********
-     ec_fast::rwmh_step_fast<true>(
-       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
-       [p](int /*n*/, double const* th, ec_fast::RespData const& d) {
-         return ec_fast::vdl_ss_fast(th, d, p);
-       });
-     
-     // tuning stuff ..................
-     tunecounter+=1; // update counter within tune interval
-     
-     //rejection rate in window
-     if(tunecounter>=tuneinterval){
-       
-       //just for progress output
-       currentRR=mean(stay/tunecounter); 
-       //tune within tune range
-       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
-         mh_tuner(tunes,stay/tunecounter);
-       }
-       
-       //reset
-       tunecounter=0;
-       stay_total+=stay;
-       stay.fill(0);
-     }
-     // end of loop
-     
-     
-     // save draws  ..................
-     if((ir+1)%keep==0){
-       mkeep = (ir+1)/keep-1;
-       thetaDraw.slice(mkeep)      = theta_temp;
-       MUDraw.row(mkeep)           = trans(vectorise(MU,0));
-       SIGMADraw.slice(mkeep)      = SIGMA;
-       loglike(mkeep)              = sum(ll_olds);
-       logpost(mkeep)              = sum(ll_olds)+sum(lp_olds);
-       rrate(mkeep)                = currentRR;
-     }
-     
-     // display progress  ..................
-     if((ir+1)%progressinterval==0){
-       infoMcmcTimerRRLL(ir,R,currentRR,sum(ll_olds));
-     }
-     
-   }
-   endMcmcTimer();
-   
-   //return draws  ..................
-   return List::create(
-     Named("thetaDraw")      = thetaDraw,
-     Named("MUDraw")         = MUDraw,
-     Named("SIGMADraw")      = SIGMADraw,
-     Named("loglike")        = loglike,
-     Named("logpost")        = logpost,
-     Named("reject")         = rrate,
-     Named("RRs")            = stay_total/R);
- }
+// [[Rcpp::export]]
+List loop_vd_ss_RWMH(vec const& XX,
+                     vec const& PP,
+                     mat const& AA,
+                     uvec const& nalts,
+                     vec const& sumpxs,
+                     ivec const& ntasks,
+                     ivec const& xfr,
+                     ivec const& xto,
+                     ivec const& lfr,
+                     ivec const& lto,
+                     int p, int N,
+                     int R, int keep,
+                     mat const& Bbar, mat const& A, double nu, mat const& V,
+                     int tuneinterval = 30, double steptunestart = 0.5, int tunelength = 10000, int tunestart = 500,
+                     int progressinterval = 100, int cores = 1,
+                     std::string sampler = "rwmh", double min_osg = 0.0) {
+  return ec_fast::run_vd_mcmc<true, 1, false, false>(
+    XX, PP, AA, nullptr, nullptr, nalts, sumpxs, ntasks, xfr, xto, lfr, lto,
+    p, N, R, keep, Bbar, A, nu, V,
+    tuneinterval, steptunestart, tunelength, tunestart,
+    progressinterval, cores, ec_fast::parse_sampler(sampler), min_osg);
+}
 
 
 
@@ -3824,145 +2321,29 @@ vec ddsrLL(mat const& Theta,
 
 
 
- // [[Rcpp::export]]
- List loop_vd_ssQ_RWMH( vec const& XX, 
-                        vec const& PP,
-                        mat const& AA,
-                        uvec const& nalts,
-                        vec const& sumpxs,  
-                        ivec const& ntasks,  
-                        ivec const& xfr,  
-                        ivec const& xto,  
-                        ivec const& lfr,  
-                        ivec const& lto,
-                        int p, int N,
-                        int R, int keep, // MCMC parameters draws and keep interval
-                        mat const& Bbar, mat const& A, double nu, mat const& V, //Prior
-                        int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
-                        int progressinterval=100, int cores=1){ //report interval
-   
-   ec_fast::RespDataset ds;
-   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs);
-   auto rngs = ec_fast::make_indexed_rngs(N);
-   
-   //initialize i-parameters
-   arma::mat theta_temp(p,N); // container of current betas for all i
-   theta_temp.fill(0);
-   
-   for(int n=0; n<N; n++){
-     theta_temp(p-1, n) = std::log(ds.resp[n].maxspent + 0.01);
-   }
-   theta_temp.row(p-4) += -6;
-   
-   // dimensions ..................
-   int Rk=R/keep;
-   int mkeep;
-   int m=1;//Z.n_cols; - no covariates for now
-   
-   // start values ..................
-   mat MU      = Bbar;
-   mat SIGMA   = eye(p,p);  
-   mat Lprior  = trimatu(chol(SIGMA));
-   ec_fast::MVNPriorCache prior_cache;
-   prior_cache.update(vectorise(MU), Lprior);
-   ec_fast::ULWork ul_work;
-   ul_work.init(p, N, Bbar);
-   
-   // tuning ..................
-   arma::vec stay(N);
-   arma::vec stay_total(N);
-   stay.fill(0);
-   stay_total.fill(0);
-   
-   int tunecounter = 0;
-   vec tunes = ones<vec>(N)*steptunestart;
-   double currentRR=0;
-   
-   // initial log likelihood ..................
-   vec ll_olds(N);
-   vec lp_olds(N);
-   std::vector<double> work(p);
-   for(int n=0; n<N; n++){
-     ll_olds(n) = ec_fast::vdl_ssQ_fast(theta_temp.colptr(n), ds.resp[n], p);
-     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
-   }
-   
-   // draw storage ..................
-   cube thetaDraw(p,N,Rk);
-   cube SIGMADraw(p,p,Rk);
-   
-   vec  loglike = zeros<vec>(Rk);
-   vec  logpost = zeros<vec>(Rk);
-   mat  MUDraw(Rk,p*m);  
-   arma::vec rrate(Rk);
-   
-   // loop ..................    
-   startMcmcTimer();
-   
-   for(int ir=0; ir<R; ir++){
-     Rcpp::checkUserInterrupt();
-     
-     // upper level *********
-     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
-     prior_cache.update(vectorise(MU), Lprior);
-     
-     // n loop  *********
-     ec_fast::rwmh_step_fast<true>(
-       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
-       [p](int /*n*/, double const* th, ec_fast::RespData const& d) {
-         return ec_fast::vdl_ssQ_fast(th, d, p);
-       });
-     
-     // tuning stuff ..................
-     tunecounter+=1; // update counter within tune interval
-     
-     //rejection rate in window
-     if(tunecounter>=tuneinterval){
-       
-       //just for progress output
-       currentRR=mean(stay/tunecounter); 
-       //tune within tune range
-       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
-         mh_tuner(tunes,stay/tunecounter);
-       }
-       
-       //reset
-       tunecounter=0;
-       stay_total+=stay;
-       stay.fill(0);
-     }
-     // end of loop
-     
-     
-     // save draws  ..................
-     if((ir+1)%keep==0){
-       mkeep = (ir+1)/keep-1;
-       thetaDraw.slice(mkeep)      = theta_temp;
-       MUDraw.row(mkeep)           = trans(vectorise(MU,0));
-       SIGMADraw.slice(mkeep)      = SIGMA;
-       loglike(mkeep)              = sum(ll_olds);
-       logpost(mkeep)              = sum(ll_olds)+sum(lp_olds);
-       rrate(mkeep)                = currentRR;
-     }
-     
-     // display progress  ..................
-     if((ir+1)%progressinterval==0){
-       infoMcmcTimerRRLL(ir,R,currentRR,sum(ll_olds));
-     }
-     
-   }
-   endMcmcTimer();
-   
-   //return draws  ..................
-   return List::create(
-     Named("thetaDraw")      = thetaDraw,
-     Named("MUDraw")         = MUDraw,
-     Named("SIGMADraw")      = SIGMADraw,
-     Named("loglike")        = loglike,
-     Named("logpost")        = logpost,
-     Named("reject")         = rrate,
-     Named("RRs")            = stay_total/R);
- }
+// [[Rcpp::export]]
+List loop_vd_ssQ_RWMH(vec const& XX,
+                      vec const& PP,
+                      mat const& AA,
+                      uvec const& nalts,
+                      vec const& sumpxs,
+                      ivec const& ntasks,
+                      ivec const& xfr,
+                      ivec const& xto,
+                      ivec const& lfr,
+                      ivec const& lto,
+                      int p, int N,
+                      int R, int keep,
+                      mat const& Bbar, mat const& A, double nu, mat const& V,
+                      int tuneinterval = 30, double steptunestart = 0.5, int tunelength = 10000, int tunestart = 500,
+                      int progressinterval = 100, int cores = 1,
+                      std::string sampler = "rwmh", double min_osg = 0.0) {
+  return ec_fast::run_vd_mcmc<true, 2, false, false>(
+    XX, PP, AA, nullptr, nullptr, nalts, sumpxs, ntasks, xfr, xto, lfr, lto,
+    p, N, R, keep, Bbar, A, nu, V,
+    tuneinterval, steptunestart, tunelength, tunestart,
+    progressinterval, cores, ec_fast::parse_sampler(sampler), min_osg);
+}
 
 
 
@@ -4020,6 +2401,62 @@ vec ddsrLL(mat const& Theta,
 #pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
      for(int n=0; n<N; n++){
        ll_olds(n, r) = ec_fast::vdl_ss_fast(Th.colptr(n), ds.resp[n], p);
+     }
+   }
+   
+   return(ll_olds);
+ }
+
+ // [[Rcpp::export]]
+ vec vdssQ_LL(mat const&Theta,
+              vec const& XX, 
+              vec const& PP,
+              mat const& AA,
+              uvec const& nalts,
+              vec const& sumpxs,  
+              ivec const& ntasks,  
+              ivec const& xfr,  
+              ivec const& xto,  
+              ivec const& lfr,  
+              ivec const& lto,
+              int p, int N, int cores=1){
+   
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs);
+   vec ll_olds(N);
+#pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
+   for(int n=0; n<N; n++){
+     ll_olds(n) = ec_fast::vdl_ssQ_fast(Theta.colptr(n), ds.resp[n], p);
+   }
+   
+   return(ll_olds);
+ }
+
+ // [[Rcpp::export]]
+ mat vdssQ_LLs(cube const&THETAS,
+               vec const& XX, 
+               vec const& PP,
+               mat const& AA,
+               uvec const& nalts,
+               vec const& sumpxs,  
+               ivec const& ntasks,  
+               ivec const& xfr,  
+               ivec const& xto,  
+               ivec const& lfr,  
+               ivec const& lto,
+               int p, int N, int cores=1){
+   
+   ec_fast::RespDataset ds;
+   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N, &sumpxs);
+   int R = THETAS.n_slices;
+   mat ll_olds(N, R);
+   
+   for(int r=0; r<R; r++){
+     Rcpp::checkUserInterrupt();
+     mat const& Th = THETAS.slice(r);
+#pragma omp parallel for schedule(static) num_threads(std::max(1, cores))
+     for(int n=0; n<N; n++){
+       ll_olds(n, r) = ec_fast::vdl_ssQ_fast(Th.colptr(n), ds.resp[n], p);
      }
    }
    
@@ -4113,7 +2550,7 @@ vec ddsrLL(mat const& Theta,
    //output init
    arma::field<arma::vec>XdL(xdim);
    auto rngs = ec_fast::make_indexed_rngs(R);
-   const int nthreads = std::max(1, cores);
+   [[maybe_unused]] const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -4201,7 +2638,7 @@ vec ddsrLL(mat const& Theta,
    //output init
    arma::field<arma::vec>XdL(xdim);
    auto rngs = ec_fast::make_indexed_rngs(R);
-   const int nthreads = std::max(1, cores);
+   [[maybe_unused]] const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -4373,7 +2810,7 @@ vec ddsrLL(mat const& Theta,
    //output init
    arma::field<arma::vec>XdL(xdim);
    auto rngs = ec_fast::make_indexed_rngs(R);
-   const int nthreads = std::max(1, cores);
+   [[maybe_unused]] const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -4464,7 +2901,7 @@ vec ddsrLL(mat const& Theta,
    //output init
    arma::field<arma::vec>XdL(xdim);
    auto rngs = ec_fast::make_indexed_rngs(R);
-   const int nthreads = std::max(1, cores);
+   [[maybe_unused]] const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -4642,7 +3079,7 @@ vec ddsrLL(mat const& Theta,
    //output init
    arma::field<arma::vec>XdL(xdim);
    auto rngs = ec_fast::make_indexed_rngs(R);
-   const int nthreads = std::max(1, cores);
+   [[maybe_unused]] const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -4733,7 +3170,7 @@ vec ddsrLL(mat const& Theta,
    //output init
    arma::field<arma::vec>XdL(xdim);
    auto rngs = ec_fast::make_indexed_rngs(R);
-   const int nthreads = std::max(1, cores);
+   [[maybe_unused]] const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -4917,7 +3354,7 @@ vec ddsrLL(mat const& Theta,
    //output init
    arma::field<arma::vec>XdL(xdim);
    auto rngs = ec_fast::make_indexed_rngs(R);
-   const int nthreads = std::max(1, cores);
+   [[maybe_unused]] const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -5098,7 +3535,7 @@ vec ddsrLL(mat const& Theta,
    //output init
    arma::field<arma::vec>XdL(xdim);
    auto rngs = ec_fast::make_indexed_rngs(R);
-   const int nthreads = std::max(1, cores);
+   [[maybe_unused]] const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -5481,181 +3918,28 @@ vec ddsrLL(mat const& Theta,
 
 
 
- // [[Rcpp::export]]
- List loop_ddpr_RWMH(  vec const& XX, 
-                       vec const& PP,
-                       mat const& AA,
-                       uvec const& nalts,
-                       ivec const& ntasks,  
-                       ivec const& xfr,  
-                       ivec const& xto,  
-                       ivec const& lfr,  
-                       ivec const& lto,
-                       int p, int N,
-                       int R, int keep, // MCMC parameters draws and keep interval
-                       mat const& Bbar, mat const& A, double nu, mat const& V, //Prior
-                       int tuneinterval = 30, double steptunestart=.5, int tunelength=10000, int tunestart=500, //algo settings
-                       int progressinterval=100, int cores=1){ //report interval
-   
-   ec_fast::RespDataset ds;
-   ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, N);
-   auto rngs = ec_fast::make_indexed_rngs(N);
-   
-   //initialize i-parameters
-   arma::mat theta_temp(p,N); // container of current betas for all i
-   theta_temp.fill(0);
-   
-   // dimensions ..................
-   int Rk=R/keep;
-   int mkeep;
-   int m=1;//Z.n_cols; - no covariates for now
-   
-   // start values ..................
-   mat MU      = Bbar;
-   mat SIGMA   = eye(p,p);  
-   mat Lprior  = trimatu(chol(SIGMA));
-   ec_fast::MVNPriorCache prior_cache;
-   prior_cache.update(vectorise(MU), Lprior);
-   ec_fast::ULWork ul_work;
-   ul_work.init(p, N, Bbar);
-   vec tau_prs(N);
-   for(int n=0; n<N; n++){
-     tau_prs(n) = (ds.resp[n].maxpaid > 0.0) ? (ds.resp[n].log_maxpaid + 0.1) : 0.0;
-   }
-   double pr_mean = mean(tau_prs);
-   double pr_sd = 1;
-   
-   // tuning ..................
-   arma::vec stay(N);
-   arma::vec stay_total(N);
-   stay.fill(0);
-   stay_total.fill(0);
-   
-   arma::vec stay_prscr(N);
-   stay_prscr.fill(0);
-   arma::vec pricetunes(N);
-   pricetunes.fill(.1);
-   
-   
-   int tunecounter = 0;
-   vec tunes = ones<vec>(N)*steptunestart;
-   double currentRR=0;
-   
-   // initial log likelihood ..................
-   vec ll_olds(N);
-   vec lp_olds(N);
-   std::vector<double> work(p);
-   for(int n=0; n<N; n++){
-     ll_olds(n) = ec_fast::ddlpr_fast(theta_temp.colptr(n), tau_prs(n), ds.resp[n], p);
-     lp_olds(n) = prior_cache.log_density(theta_temp.colptr(n), work.data());
-   }
-   
-   // draw storage ..................
-   cube thetaDraw(p,N,Rk);
-   cube SIGMADraw(p,p,Rk);
-   
-   vec  loglike = zeros<vec>(Rk);
-   vec  logpost = zeros<vec>(Rk);
-   mat  MUDraw(Rk,p*m);  
-   mat  pricescreenPriorDraw(Rk,2);
-   mat  tau_pr_draw(N,Rk);
-   
-   arma::vec rrate(Rk);
-   
-
-   // loop ..................    
-   startMcmcTimer();
-   
-   for(int ir=0; ir<R; ir++){
-     Rcpp::checkUserInterrupt();
-     
-     // upper level *********
-     ec_fast::ULreg_intercept_fast(theta_temp, A(0, 0), nu, V, MU, SIGMA, Lprior, ul_work);
-     prior_cache.update(vectorise(MU), Lprior);
-     
-     // n loop  *********
-     //theta
-     ec_fast::rwmh_step_fast<false>(
-       ll_olds, lp_olds, theta_temp, ds, prior_cache, stay, tunes, rngs, p, N, cores,
-       [&tau_prs, p](int n, double const* th, ec_fast::RespData const& d) {
-         return ec_fast::ddlpr_fast(th, tau_prs(n), d, p);
-       });
-     
-     if(ir>1000){
-       ec_fast::taupr_step_fast(
-         ll_olds, tau_prs, pr_mean, pr_sd, stay_prscr, pricetunes, ds, rngs, N, cores,
-         [&theta_temp, p](int n, double cand_pr, ec_fast::RespData const& d) {
-           return ec_fast::ddlpr_fast(theta_temp.colptr(n), cand_pr, d, p);
-         });
-       
-       //price screening upper level mu_0, nu, alph, bet
-       ULnormnorm(pr_mean, pr_sd,
-                  tau_prs,
-                  0.0, 0.01, 3.0, 3.0);  
-     }
-     
-     // tuning stuff ..................
-     tunecounter+=1; // update counter within tune interval
-     
-     //rejection rate in window
-     if(tunecounter>=tuneinterval){
-       
-       //just for progress output
-       currentRR=mean(stay/tunecounter); 
-       //tune within tune range
-       if( (ir>=tunestart) && (ir<(tunestart+tunelength))){
-         mh_tuner(tunes,stay/tunecounter);
-         if(ir > 1000 + tuneinterval){
-           mh_tuner(pricetunes, stay_prscr/tunecounter);
-         }
-       }
-       
-       //reset
-       tunecounter=0;
-       stay_total+=stay;
-       stay.fill(0);
-       stay_prscr.fill(0);
-     }
-     // end of loop
-     
-     
-     // save draws  ..................
-     if((ir+1)%keep==0){
-       
-       mkeep = (ir+1)/keep-1;
-       thetaDraw.slice(mkeep)      = theta_temp;
-       
-       MUDraw.row(mkeep)           = trans(vectorise(MU,0));
-       
-       SIGMADraw.slice(mkeep)      = SIGMA;
-       loglike(mkeep)              = sum(ll_olds);
-       logpost(mkeep)              = sum(ll_olds)+sum(lp_olds);
-       rrate(mkeep)                = currentRR;
-       tau_pr_draw.col(mkeep)        = tau_prs;
-       pricescreenPriorDraw(mkeep,0) = pr_mean;
-       pricescreenPriorDraw(mkeep,1) = pr_sd;
-     }
-     
-     // display progress  ..................
-     if((ir+1)%progressinterval==0){
-       infoMcmcTimerRRLL(ir,R,currentRR,sum(ll_olds));
-     }
-     
-   }
-   endMcmcTimer();
-   
-   //return draws  ..................
-   return List::create(
-     Named("thetaDraw")      = thetaDraw,
-     Named("MUDraw")         = MUDraw,
-     Named("SIGMADraw")      = SIGMADraw,
-     Named("tau_pr_draw")    = tau_pr_draw,
-     Named("prscreenMuSigDraw")  = pricescreenPriorDraw,
-     Named("loglike")        = loglike,
-     Named("logpost")        = logpost,
-     Named("reject")         = rrate,
-     Named("RRs")            = stay_total/R);
- }
+// [[Rcpp::export]]
+List loop_ddpr_RWMH(vec const& XX,
+                    vec const& PP,
+                    mat const& AA,
+                    uvec const& nalts,
+                    ivec const& ntasks,
+                    ivec const& xfr,
+                    ivec const& xto,
+                    ivec const& lfr,
+                    ivec const& lto,
+                    int p, int N,
+                    int R, int keep,
+                    mat const& Bbar, mat const& A, double nu, mat const& V,
+                    int tuneinterval = 30, double steptunestart = 0.5, int tunelength = 10000, int tunestart = 500,
+                    int progressinterval = 100, int cores = 1,
+                    std::string sampler = "rwmh") {
+  return ec_fast::run_dd_mcmc<false, true>(
+    XX, PP, AA, nullptr, nullptr, nalts, ntasks, xfr, xto, lfr, lto,
+    p, N, R, keep, Bbar, A, nu, V,
+    tuneinterval, steptunestart, tunelength, tunestart,
+    progressinterval, cores, ec_fast::parse_sampler(sampler));
+}
 
 
 
@@ -5703,7 +3987,7 @@ vec ddsrLL(mat const& Theta,
    //output init
    arma::field<arma::vec>XdL(xdim);
    auto rngs = ec_fast::make_indexed_rngs(R);
-   const int nthreads = std::max(1, cores);
+   [[maybe_unused]] const int nthreads = std::max(1, cores);
    
    //start timer
    startTimer();
@@ -5761,3 +4045,157 @@ vec ddsrLL(mat const& Theta,
    }
    return(XdL);
  }
+
+
+// ---------------------------------------------------------------------------
+// Internal test helpers for verifying analytical gradients and cached 1D
+// budget likelihood evaluations (not exported in NAMESPACE).
+// ---------------------------------------------------------------------------
+
+// [[Rcpp::export]]
+Rcpp::List ec_test_ll_grad(std::string const& model,
+                           arma::vec const& theta,
+                           arma::vec const& XX,
+                           arma::vec const& PP,
+                           arma::mat const& AA,
+                           arma::mat const& AAf,
+                           arma::ivec const& taui,
+                           double tau_pr,
+                           arma::uvec const& nalts,
+                           arma::vec const& sumpxs,
+                           int ntask) {
+  const int p = static_cast<int>(theta.n_elem);
+  const int n_obs = static_cast<int>(XX.n_elem);
+  arma::ivec ntasks(1); ntasks(0) = ntask;
+  arma::ivec xfr(1);    xfr(0) = 0;
+  arma::ivec xto(1);    xto(0) = n_obs - 1;
+  arma::ivec lfr(1);    lfr(0) = 0;
+  arma::ivec lto(1);    lto(0) = ntask - 1;
+
+  const bool is_vd = (model.rfind("vd", 0) == 0);
+  const bool has_af = (AAf.n_rows == static_cast<arma::uword>(n_obs) && AAf.n_cols > 0);
+  ec_fast::RespDataset ds;
+  ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, 1,
+           is_vd ? &sumpxs : nullptr, has_af ? &AAf : nullptr, is_vd, 0.0);
+  ec_fast::RespData const& d = ds.resp[0];
+  arma::vec grad(p, arma::fill::zeros);
+  double ll = -std::numeric_limits<double>::infinity();
+  int const* tau_p = taui.memptr();
+  const double max_p = std::exp(tau_pr);
+
+  if (model == "dd") {
+    ll = ec_fast::dd_ll_grad_core(theta.memptr(), d, p, grad.memptr(), [](int) noexcept { return true; });
+  } else if (model == "dd_sr") {
+    ll = ec_fast::dd_ll_grad_core(theta.memptr(), d, p, grad.memptr(),
+                                  [tau_p, &d](int xp) noexcept { return !d.is_screened(xp, tau_p); });
+  } else if (model == "dd_srpr") {
+    ll = ec_fast::dd_ll_grad_core(theta.memptr(), d, p, grad.memptr(), [tau_p, max_p, &d](int xp) noexcept {
+      return (d.P[xp] <= max_p) && !d.is_screened(xp, tau_p);
+    });
+  } else if (model == "vd_e") {
+    ll = ec_fast::vd_ll_grad_core<true, 0>(theta.memptr(), d, p, grad.memptr(), nullptr,
+                                           [](int) noexcept { return true; });
+  } else if (model == "vd_n") {
+    ll = ec_fast::vd_ll_grad_core<false, 0>(theta.memptr(), d, p, grad.memptr(), nullptr,
+                                            [](int) noexcept { return true; });
+  } else if (model == "vd_sr_e") {
+    ll = ec_fast::vd_ll_grad_core<true, 0>(theta.memptr(), d, p, grad.memptr(), nullptr,
+                                           [tau_p, &d](int xp) noexcept { return !d.is_screened(xp, tau_p); });
+  } else if (model == "vd_sr_n") {
+    ll = ec_fast::vd_ll_grad_core<false, 0>(theta.memptr(), d, p, grad.memptr(), nullptr,
+                                            [tau_p, &d](int xp) noexcept { return !d.is_screened(xp, tau_p); });
+  } else if (model == "vd_srpr_e") {
+    ll = ec_fast::vd_ll_grad_core<true, 0>(theta.memptr(), d, p, grad.memptr(), nullptr,
+                                           [tau_p, max_p, &d](int xp) noexcept {
+                                             return (d.P[xp] <= max_p) && !d.is_screened(xp, tau_p);
+                                           });
+  } else if (model == "vd_srpr_n") {
+    ll = ec_fast::vd_ll_grad_core<false, 0>(theta.memptr(), d, p, grad.memptr(), nullptr,
+                                            [tau_p, max_p, &d](int xp) noexcept {
+                                              return (d.P[xp] <= max_p) && !d.is_screened(xp, tau_p);
+                                            });
+  } else if (model == "vd_ss") {
+    ll = ec_fast::vd_ll_grad_core<true, 1>(theta.memptr(), d, p, grad.memptr(), nullptr,
+                                           [](int) noexcept { return true; });
+  } else if (model == "vd_ssq") {
+    ll = ec_fast::vd_ll_grad_core<true, 2>(theta.memptr(), d, p, grad.memptr(), nullptr,
+                                           [](int) noexcept { return true; });
+  } else {
+    Rcpp::stop("Unknown model in ec_test_ll_grad: " + model);
+  }
+  return Rcpp::List::create(Rcpp::Named("ll") = ll, Rcpp::Named("grad") = grad);
+}
+
+// [[Rcpp::export]]
+Rcpp::List ec_test_vd_bud1d(std::string const& model,
+                            arma::vec const& theta,
+                            double logE_new,
+                            arma::vec const& XX,
+                            arma::vec const& PP,
+                            arma::mat const& AA,
+                            arma::mat const& AAf,
+                            arma::ivec const& taui,
+                            double tau_pr,
+                            arma::uvec const& nalts,
+                            arma::vec const& sumpxs,
+                            int ntask) {
+  const int p = static_cast<int>(theta.n_elem);
+  const int n_obs = static_cast<int>(XX.n_elem);
+  arma::ivec ntasks(1); ntasks(0) = ntask;
+  arma::ivec xfr(1);    xfr(0) = 0;
+  arma::ivec xto(1);    xto(0) = n_obs - 1;
+  arma::ivec lfr(1);    lfr(0) = 0;
+  arma::ivec lto(1);    lto(0) = ntask - 1;
+
+  const bool has_af = (AAf.n_rows == static_cast<arma::uword>(n_obs) && AAf.n_cols > 0);
+  ec_fast::RespDataset ds;
+  ds.build(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, 1,
+           &sumpxs, has_af ? &AAf : nullptr, true, 0.0);
+  ec_fast::RespData const& d = ds.resp[0];
+  arma::vec grad(p, arma::fill::zeros);
+  int const* tau_p = taui.memptr();
+  const double max_p = std::exp(tau_pr);
+  const double inv_sigma = std::exp(-theta(p - 3));
+  const bool is_ev1 = (model == "vd_e" || model == "vd_srpr_e" || model == "vd_ss" || model == "vd_ssq");
+
+  ec_fast::VDBudStats st;
+  st.resize(d.n_task, d.n_obs, is_ev1);
+  double ll_old = 0.0, ll_new = 0.0;
+  arma::vec th_new = theta;
+  th_new(p - 1) = logE_new;
+
+  if (model == "vd_e") {
+    ll_old = ec_fast::vd_ll_grad_core<true, 0>(theta.memptr(), d, p, grad.memptr(), &st, [](int) noexcept { return true; });
+    ll_new = ec_fast::vdl_e_fast(th_new.memptr(), d, p);
+  } else if (model == "vd_n") {
+    ll_old = ec_fast::vd_ll_grad_core<false, 0>(theta.memptr(), d, p, grad.memptr(), &st, [](int) noexcept { return true; });
+    ll_new = ec_fast::vdl_n_fast(th_new.memptr(), d, p);
+  } else if (model == "vd_srpr_e") {
+    auto pred = [tau_p, max_p, &d](int xp) noexcept { return (d.P[xp] <= max_p) && !d.is_screened(xp, tau_p); };
+    ll_old = ec_fast::vd_ll_grad_core<true, 0>(theta.memptr(), d, p, grad.memptr(), &st, pred);
+    ll_new = ec_fast::vdl_srpr_e_fast(th_new.memptr(), tau_p, tau_pr, d, p);
+  } else if (model == "vd_srpr_n") {
+    auto pred = [tau_p, max_p, &d](int xp) noexcept { return (d.P[xp] <= max_p) && !d.is_screened(xp, tau_p); };
+    ll_old = ec_fast::vd_ll_grad_core<false, 0>(theta.memptr(), d, p, grad.memptr(), &st, pred);
+    ll_new = ec_fast::vdl_srpr_n_fast(th_new.memptr(), tau_p, tau_pr, d, p);
+  } else if (model == "vd_ss") {
+    ll_old = ec_fast::vd_ll_grad_core<true, 1>(theta.memptr(), d, p, grad.memptr(), &st, [](int) noexcept { return true; });
+    ll_new = ec_fast::vdl_ss_fast(th_new.memptr(), d, p);
+  } else if (model == "vd_ssq") {
+    ll_old = ec_fast::vd_ll_grad_core<true, 2>(theta.memptr(), d, p, grad.memptr(), &st, [](int) noexcept { return true; });
+    ll_new = ec_fast::vdl_ssQ_fast(th_new.memptr(), d, p);
+  } else {
+    Rcpp::stop("Unknown model in ec_test_vd_bud1d: " + model);
+  }
+
+  const double f_old = is_ev1
+      ? ec_fast::eval_vd_1d_bud<true>(theta(p - 1), inv_sigma, d, st)
+      : ec_fast::eval_vd_1d_bud<false>(theta(p - 1), inv_sigma, d, st);
+  const double f_new = is_ev1
+      ? ec_fast::eval_vd_1d_bud<true>(logE_new, inv_sigma, d, st)
+      : ec_fast::eval_vd_1d_bud<false>(logE_new, inv_sigma, d, st);
+
+  return Rcpp::List::create(
+      Rcpp::Named("df_cached") = f_new - f_old,
+      Rcpp::Named("dll_full")  = ll_new - ll_old);
+}

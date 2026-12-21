@@ -13,7 +13,7 @@
 `echoice2` implements Bayesian choice models with economic foundations in R. It is designed around two core principles:
 
 1. **Tidy, flexible data handling** compatible with `dplyr` and the tidyverse, general enough to support discrete and volumetric choice experiments as well as purchase histories (with varying numbers of tasks per respondent and alternatives per task).
-2. **Speed**, with all core likelihoods, MCMC samplers, and demand simulators written in C++ via [Rcpp](https://www.rcpp.org/) / `RcppArmadillo` and parallelized with [OpenMP](https://www.openmp.org/).
+2. **Speed and mixing**, with all core likelihoods, analytical gradients, MCMC samplers (Hamiltonian Monte Carlo by default, plus Barker and random-walk Metropolis-Hastings), and demand simulators written in C++ via [Rcpp](https://www.rcpp.org/) / `RcppArmadillo` and parallelized with [OpenMP](https://www.openmp.org/).
 
 See [NEWS.md](NEWS.md) for the release history and changelog.
 
@@ -55,7 +55,7 @@ remotes::install_github("ninohardt/echoice2", build_vignettes = TRUE)
 | | Conjunctive & price screening | `dd_est_hmnl_screen()` | `dd_dem_sr()` | `dd_LL_sr()` | EV1 |
 | **Volumetric demand (MDCEV / VDM)** | Standard | `vd_est_vdm()` | `vd_dem_vdm()` | `vd_LL_vdm()` | EV1, Normal |
 | | Conjunctive & price screening | `vd_est_vdm_screen()` | `vd_dem_vdm_screen()` | `vd_LL_vdm_screen()` | EV1, Normal |
-| | Set-size variation (linear / quadratic) | `vd_est_vdm_ss()` | `vd_dem_vdm_ss()` | `vd_LL_vdmss()` (linear) | EV1 |
+| | Set-size variation (linear / quadratic) | `vd_est_vdm_ss()` | `vd_dem_vdm_ss()` | `vd_LL_vdmss()` | EV1 |
 
 **Naming convention:**
 
@@ -95,7 +95,7 @@ Input data frames/tibbles must contain:
 
 ### Estimation
 
-Fit a hierarchical volumetric demand model with `vd_est_vdm()` (for production runs, use at least `R = 100000` draws):
+Fit a hierarchical volumetric demand model with `vd_est_vdm()`. All estimation functions default to preconditioned Hamiltonian Monte Carlo (`sampler = "hmc"`), with `"barker"` and `"rwmh"` also available; volumetric estimators also accept `min_osg` to control the minimum outside-good expenditure floor (default `NULL` uses a scale-invariant `0.001 * maxspent`).
 
 ```r
 set.seed(123)
@@ -103,7 +103,7 @@ est_icecream <- icecream %>% vd_est_vdm(R = 10000, cores = 4)
 #> Using 4 cores
 #>  MCMC in progress 
 #> MCMC complete
-#>  Total Time Elapsed: 0.10 minutes
+#>  Total Time Elapsed: 0.53 minutes
 ```
 
 Summarize upper-level parameter estimates with `ec_estimates_MU()`:
@@ -111,18 +111,18 @@ Summarize upper-level parameter estimates with `ec_estimates_MU()`:
 ```r
 est_icecream %>% ec_estimates_MU()
 #> # A tibble: 21 × 12
-#>    attribute lvl        par       mean     sd `CI-5%` `CI-95%` sig   model error
-#>    <chr>     <chr>      <chr>    <dbl>  <dbl>   <dbl>    <dbl> <lgl> <chr> <chr>
-#>  1 <NA>      <NA>       int   -3.33    0.567   -3.69   -2.76   TRUE  VD-c… EV1  
-#>  2 Brand     BlueBell   Bran… -0.579   0.151   -0.797  -0.351  TRUE  VD-c… EV1  
-#>  3 Brand     BlueBunny  Bran… -0.507   0.125   -0.691  -0.301  TRUE  VD-c… EV1  
-#>  4 Brand     Breyers    Bran…  0.00383 0.0881  -0.145   0.150  FALSE VD-c… EV1  
-#>  5 Brand     Dryers     Bran… -0.406   0.103   -0.545  -0.239  TRUE  VD-c… EV1  
-#>  6 Brand     HaagenDa   Bran… -0.200   0.0677  -0.313  -0.0856 TRUE  VD-c… EV1  
-#>  7 Brand     Store      Bran… -0.492   0.133   -0.688  -0.285  TRUE  VD-c… EV1  
-#>  8 Flavor    ChocChip   Flav… -0.230   0.104   -0.382  -0.0420 TRUE  VD-c… EV1  
-#>  9 Flavor    ChocDough  Flav… -0.372   0.127   -0.566  -0.147  TRUE  VD-c… EV1  
-#> 10 Flavor    CookieCre… Flav… -0.431   0.134   -0.648  -0.200  TRUE  VD-c… EV1  
+#>    attribute lvl         par       mean    sd `CI-5%` `CI-95%` sig   model error
+#>    <chr>     <chr>       <chr>    <dbl> <dbl>   <dbl>    <dbl> <lgl> <chr> <chr>
+#>  1 <NA>      <NA>        int    -3.77   0.269  -4.02   -3.50   TRUE  VD-c… EV1  
+#>  2 Brand     BlueBell    Brand… -0.649  0.126  -0.868  -0.458  TRUE  VD-c… EV1  
+#>  3 Brand     BlueBunny   Brand… -0.589  0.126  -0.799  -0.388  TRUE  VD-c… EV1  
+#>  4 Brand     Breyers     Brand…  0.0594 0.126  -0.120   0.228  FALSE VD-c… EV1  
+#>  5 Brand     Dryers      Brand… -0.476  0.128  -0.687  -0.291  TRUE  VD-c… EV1  
+#>  6 Brand     HaagenDa    Brand… -0.201  0.129  -0.376  -0.0430 TRUE  VD-c… EV1  
+#>  7 Brand     Store       Brand… -0.500  0.135  -0.730  -0.289  TRUE  VD-c… EV1  
+#>  8 Flavor    ChocChip    Flavo… -0.121  0.151  -0.364   0.0933 FALSE VD-c… EV1  
+#>  9 Flavor    ChocDough   Flavo… -0.272  0.163  -0.548  -0.0190 TRUE  VD-c… EV1  
+#> 10 Flavor    CookieCream Flavo… -0.351  0.155  -0.606  -0.0955 TRUE  VD-c… EV1  
 #> # ℹ 11 more rows
 #> # ℹ 2 more variables: reference_lvl <chr>, parameter <chr>
 ```
@@ -162,16 +162,16 @@ dempres_icecream %>%
 #> # A tibble: 300 × 6
 #>       id .demdraws     `E(demand)` `S(demand)` `CI-5%` `CI-95%`
 #>    <int> <list>              <dbl>       <dbl>   <dbl>    <dbl>
-#>  1     1 <dbl [1,000]>        39.3       13.6    19.3      64.3
-#>  2     2 <dbl [1,000]>       103.        31.6    56.6     156. 
-#>  3     3 <dbl [1,000]>        28.6        5.73   19.0      37.9
-#>  4     4 <dbl [1,000]>        95.7       35.1    46.0     153. 
-#>  5     5 <dbl [1,000]>        34.3       18.9    11.1      76.1
-#>  6     6 <dbl [1,000]>        15.7        8.74    5.50     31.5
-#>  7     7 <dbl [1,000]>        74.5       21.7    49.2     117. 
-#>  8     8 <dbl [1,000]>        52.0       20.6    23.2      93.3
-#>  9     9 <dbl [1,000]>        14.9        3.55    9.53     20.7
-#> 10    10 <dbl [1,000]>        37.9       10.5    21.3      55.6
+#>  1     1 <dbl [1,000]>        38.9       11.6    20.9      59.5
+#>  2     2 <dbl [1,000]>       103.        30.0    56.1     155. 
+#>  3     3 <dbl [1,000]>        30.3        5.40   21.3      39.0
+#>  4     4 <dbl [1,000]>        93.9       31.1    50.0     150. 
+#>  5     5 <dbl [1,000]>        33.3       16.7    10.8      64.2
+#>  6     6 <dbl [1,000]>        15.3        7.20    5.09     28.1
+#>  7     7 <dbl [1,000]>        70.7       14.5    50.1      97.1
+#>  8     8 <dbl [1,000]>        50.9       19.0    23.3      84.8
+#>  9     9 <dbl [1,000]>        12.5        4.00    6.39     19.8
+#> 10    10 <dbl [1,000]>        39.0       10.1    22.6      55.6
 #> # ℹ 290 more rows
 ```
 
@@ -185,4 +185,4 @@ dempres_icecream %>%
 
 **Looking for co-developers!** Issues and pull requests are welcome at [github.com/ninohardt/echoice2](https://github.com/ninohardt/echoice2/issues).
 
-Planned additions include upper-level covariates, effects coding, continuous attributes, and gradient-based MCMC samplers.
+Planned additions include upper-level covariates, effects coding, and continuous attributes.

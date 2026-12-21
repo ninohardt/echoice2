@@ -128,8 +128,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // loop_dd_RWMH
-List loop_dd_RWMH(vec const& XX, vec const& PP, mat const& AA, uvec const& nalts, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores);
-RcppExport SEXP _echoice2_loop_dd_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP naltsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP) {
+List loop_dd_RWMH(vec const& XX, vec const& PP, mat const& AA, uvec const& nalts, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores, std::string sampler);
+RcppExport SEXP _echoice2_loop_dd_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP naltsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP, SEXP samplerSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -156,7 +156,8 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type tunestart(tunestartSEXP);
     Rcpp::traits::input_parameter< int >::type progressinterval(progressintervalSEXP);
     Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
-    rcpp_result_gen = Rcpp::wrap(loop_dd_RWMH(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores));
+    Rcpp::traits::input_parameter< std::string >::type sampler(samplerSEXP);
+    rcpp_result_gen = Rcpp::wrap(loop_dd_RWMH(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores, sampler));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -180,8 +181,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // loop_ddrs_RWMH
-List loop_ddrs_RWMH(vec const& XX, vec const& PP, mat const& AA, mat const& AAf, imat const& tauconst, uvec const& nalts, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores);
-RcppExport SEXP _echoice2_loop_ddrs_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP AAfSEXP, SEXP tauconstSEXP, SEXP naltsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP) {
+List loop_ddrs_RWMH(vec const& XX, vec const& PP, mat const& AA, mat const& AAf, imat const& tauconst, uvec const& nalts, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores, std::string sampler);
+RcppExport SEXP _echoice2_loop_ddrs_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP AAfSEXP, SEXP tauconstSEXP, SEXP naltsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP, SEXP samplerSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -210,7 +211,8 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type tunestart(tunestartSEXP);
     Rcpp::traits::input_parameter< int >::type progressinterval(progressintervalSEXP);
     Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
-    rcpp_result_gen = Rcpp::wrap(loop_ddrs_RWMH(XX, PP, AA, AAf, tauconst, nalts, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores));
+    Rcpp::traits::input_parameter< std::string >::type sampler(samplerSEXP);
+    rcpp_result_gen = Rcpp::wrap(loop_ddrs_RWMH(XX, PP, AA, AAf, tauconst, nalts, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores, sampler));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -286,8 +288,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // loop_ddrspr_RWMH
-List loop_ddrspr_RWMH(vec const& XX, vec const& PP, mat const& AA, mat const& AAf, imat const& tauconst, uvec const& nalts, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores);
-RcppExport SEXP _echoice2_loop_ddrspr_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP AAfSEXP, SEXP tauconstSEXP, SEXP naltsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP) {
+List loop_ddrspr_RWMH(vec const& XX, vec const& PP, mat const& AA, mat const& AAf, imat const& tauconst, uvec const& nalts, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores, std::string sampler);
+RcppExport SEXP _echoice2_loop_ddrspr_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP AAfSEXP, SEXP tauconstSEXP, SEXP naltsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP, SEXP samplerSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -316,7 +318,8 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type tunestart(tunestartSEXP);
     Rcpp::traits::input_parameter< int >::type progressinterval(progressintervalSEXP);
     Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
-    rcpp_result_gen = Rcpp::wrap(loop_ddrspr_RWMH(XX, PP, AA, AAf, tauconst, nalts, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores));
+    Rcpp::traits::input_parameter< std::string >::type sampler(samplerSEXP);
+    rcpp_result_gen = Rcpp::wrap(loop_ddrspr_RWMH(XX, PP, AA, AAf, tauconst, nalts, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores, sampler));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -524,8 +527,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // loop_vd2_RWMH
-List loop_vd2_RWMH(vec const& XX, vec const& PP, mat const& AA, uvec const& nalts, vec const& sumpxs, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores);
-RcppExport SEXP _echoice2_loop_vd2_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP naltsSEXP, SEXP sumpxsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP) {
+List loop_vd2_RWMH(vec const& XX, vec const& PP, mat const& AA, uvec const& nalts, vec const& sumpxs, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores, std::string sampler, double min_osg);
+RcppExport SEXP _echoice2_loop_vd2_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP naltsSEXP, SEXP sumpxsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP, SEXP samplerSEXP, SEXP min_osgSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -553,7 +556,9 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type tunestart(tunestartSEXP);
     Rcpp::traits::input_parameter< int >::type progressinterval(progressintervalSEXP);
     Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
-    rcpp_result_gen = Rcpp::wrap(loop_vd2_RWMH(XX, PP, AA, nalts, sumpxs, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores));
+    Rcpp::traits::input_parameter< std::string >::type sampler(samplerSEXP);
+    Rcpp::traits::input_parameter< double >::type min_osg(min_osgSEXP);
+    rcpp_result_gen = Rcpp::wrap(loop_vd2_RWMH(XX, PP, AA, nalts, sumpxs, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores, sampler, min_osg));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -624,8 +629,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // loop_vdn_RWMH
-List loop_vdn_RWMH(vec const& XX, vec const& PP, mat const& AA, uvec const& nalts, vec const& sumpxs, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores);
-RcppExport SEXP _echoice2_loop_vdn_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP naltsSEXP, SEXP sumpxsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP) {
+List loop_vdn_RWMH(vec const& XX, vec const& PP, mat const& AA, uvec const& nalts, vec const& sumpxs, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores, std::string sampler, double min_osg);
+RcppExport SEXP _echoice2_loop_vdn_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP naltsSEXP, SEXP sumpxsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP, SEXP samplerSEXP, SEXP min_osgSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -653,7 +658,9 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type tunestart(tunestartSEXP);
     Rcpp::traits::input_parameter< int >::type progressinterval(progressintervalSEXP);
     Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
-    rcpp_result_gen = Rcpp::wrap(loop_vdn_RWMH(XX, PP, AA, nalts, sumpxs, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores));
+    Rcpp::traits::input_parameter< std::string >::type sampler(samplerSEXP);
+    Rcpp::traits::input_parameter< double >::type min_osg(min_osgSEXP);
+    rcpp_result_gen = Rcpp::wrap(loop_vdn_RWMH(XX, PP, AA, nalts, sumpxs, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores, sampler, min_osg));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -802,8 +809,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // loop_vdsr_n_RWMH
-List loop_vdsr_n_RWMH(vec const& XX, vec const& PP, mat const& AA, mat const& AAf, imat const& tauconst, uvec const& nalts, vec const& sumpxs, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores);
-RcppExport SEXP _echoice2_loop_vdsr_n_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP AAfSEXP, SEXP tauconstSEXP, SEXP naltsSEXP, SEXP sumpxsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP) {
+List loop_vdsr_n_RWMH(vec const& XX, vec const& PP, mat const& AA, mat const& AAf, imat const& tauconst, uvec const& nalts, vec const& sumpxs, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores, std::string sampler, double min_osg);
+RcppExport SEXP _echoice2_loop_vdsr_n_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP AAfSEXP, SEXP tauconstSEXP, SEXP naltsSEXP, SEXP sumpxsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP, SEXP samplerSEXP, SEXP min_osgSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -833,13 +840,15 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type tunestart(tunestartSEXP);
     Rcpp::traits::input_parameter< int >::type progressinterval(progressintervalSEXP);
     Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
-    rcpp_result_gen = Rcpp::wrap(loop_vdsr_n_RWMH(XX, PP, AA, AAf, tauconst, nalts, sumpxs, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores));
+    Rcpp::traits::input_parameter< std::string >::type sampler(samplerSEXP);
+    Rcpp::traits::input_parameter< double >::type min_osg(min_osgSEXP);
+    rcpp_result_gen = Rcpp::wrap(loop_vdsr_n_RWMH(XX, PP, AA, AAf, tauconst, nalts, sumpxs, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores, sampler, min_osg));
     return rcpp_result_gen;
 END_RCPP
 }
 // loop_vdsr_e_RWMH
-List loop_vdsr_e_RWMH(vec const& XX, vec const& PP, mat const& AA, mat const& AAf, imat const& tauconst, uvec const& nalts, vec const& sumpxs, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores);
-RcppExport SEXP _echoice2_loop_vdsr_e_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP AAfSEXP, SEXP tauconstSEXP, SEXP naltsSEXP, SEXP sumpxsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP) {
+List loop_vdsr_e_RWMH(vec const& XX, vec const& PP, mat const& AA, mat const& AAf, imat const& tauconst, uvec const& nalts, vec const& sumpxs, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores, std::string sampler, double min_osg);
+RcppExport SEXP _echoice2_loop_vdsr_e_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP AAfSEXP, SEXP tauconstSEXP, SEXP naltsSEXP, SEXP sumpxsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP, SEXP samplerSEXP, SEXP min_osgSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -869,7 +878,9 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type tunestart(tunestartSEXP);
     Rcpp::traits::input_parameter< int >::type progressinterval(progressintervalSEXP);
     Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
-    rcpp_result_gen = Rcpp::wrap(loop_vdsr_e_RWMH(XX, PP, AA, AAf, tauconst, nalts, sumpxs, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores));
+    Rcpp::traits::input_parameter< std::string >::type sampler(samplerSEXP);
+    Rcpp::traits::input_parameter< double >::type min_osg(min_osgSEXP);
+    rcpp_result_gen = Rcpp::wrap(loop_vdsr_e_RWMH(XX, PP, AA, AAf, tauconst, nalts, sumpxs, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores, sampler, min_osg));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -916,8 +927,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // loop_vdsrpr_n_RWMH
-List loop_vdsrpr_n_RWMH(vec const& XX, vec const& PP, mat const& AA, mat const& AAf, imat const& tauconst, uvec const& nalts, vec const& sumpxs, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores);
-RcppExport SEXP _echoice2_loop_vdsrpr_n_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP AAfSEXP, SEXP tauconstSEXP, SEXP naltsSEXP, SEXP sumpxsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP) {
+List loop_vdsrpr_n_RWMH(vec const& XX, vec const& PP, mat const& AA, mat const& AAf, imat const& tauconst, uvec const& nalts, vec const& sumpxs, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores, std::string sampler, double min_osg);
+RcppExport SEXP _echoice2_loop_vdsrpr_n_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP AAfSEXP, SEXP tauconstSEXP, SEXP naltsSEXP, SEXP sumpxsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP, SEXP samplerSEXP, SEXP min_osgSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -947,13 +958,15 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type tunestart(tunestartSEXP);
     Rcpp::traits::input_parameter< int >::type progressinterval(progressintervalSEXP);
     Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
-    rcpp_result_gen = Rcpp::wrap(loop_vdsrpr_n_RWMH(XX, PP, AA, AAf, tauconst, nalts, sumpxs, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores));
+    Rcpp::traits::input_parameter< std::string >::type sampler(samplerSEXP);
+    Rcpp::traits::input_parameter< double >::type min_osg(min_osgSEXP);
+    rcpp_result_gen = Rcpp::wrap(loop_vdsrpr_n_RWMH(XX, PP, AA, AAf, tauconst, nalts, sumpxs, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores, sampler, min_osg));
     return rcpp_result_gen;
 END_RCPP
 }
 // loop_vdsrpr_e_RWMH
-List loop_vdsrpr_e_RWMH(vec const& XX, vec const& PP, mat const& AA, mat const& AAf, imat const& tauconst, uvec const& nalts, vec const& sumpxs, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores);
-RcppExport SEXP _echoice2_loop_vdsrpr_e_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP AAfSEXP, SEXP tauconstSEXP, SEXP naltsSEXP, SEXP sumpxsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP) {
+List loop_vdsrpr_e_RWMH(vec const& XX, vec const& PP, mat const& AA, mat const& AAf, imat const& tauconst, uvec const& nalts, vec const& sumpxs, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores, std::string sampler, double min_osg);
+RcppExport SEXP _echoice2_loop_vdsrpr_e_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP AAfSEXP, SEXP tauconstSEXP, SEXP naltsSEXP, SEXP sumpxsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP, SEXP samplerSEXP, SEXP min_osgSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -983,7 +996,9 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type tunestart(tunestartSEXP);
     Rcpp::traits::input_parameter< int >::type progressinterval(progressintervalSEXP);
     Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
-    rcpp_result_gen = Rcpp::wrap(loop_vdsrpr_e_RWMH(XX, PP, AA, AAf, tauconst, nalts, sumpxs, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores));
+    Rcpp::traits::input_parameter< std::string >::type sampler(samplerSEXP);
+    Rcpp::traits::input_parameter< double >::type min_osg(min_osgSEXP);
+    rcpp_result_gen = Rcpp::wrap(loop_vdsrpr_e_RWMH(XX, PP, AA, AAf, tauconst, nalts, sumpxs, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores, sampler, min_osg));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -1114,8 +1129,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // loop_vd_ss_RWMH
-List loop_vd_ss_RWMH(vec const& XX, vec const& PP, mat const& AA, uvec const& nalts, vec const& sumpxs, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores);
-RcppExport SEXP _echoice2_loop_vd_ss_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP naltsSEXP, SEXP sumpxsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP) {
+List loop_vd_ss_RWMH(vec const& XX, vec const& PP, mat const& AA, uvec const& nalts, vec const& sumpxs, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores, std::string sampler, double min_osg);
+RcppExport SEXP _echoice2_loop_vd_ss_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP naltsSEXP, SEXP sumpxsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP, SEXP samplerSEXP, SEXP min_osgSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -1143,7 +1158,9 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type tunestart(tunestartSEXP);
     Rcpp::traits::input_parameter< int >::type progressinterval(progressintervalSEXP);
     Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
-    rcpp_result_gen = Rcpp::wrap(loop_vd_ss_RWMH(XX, PP, AA, nalts, sumpxs, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores));
+    Rcpp::traits::input_parameter< std::string >::type sampler(samplerSEXP);
+    Rcpp::traits::input_parameter< double >::type min_osg(min_osgSEXP);
+    rcpp_result_gen = Rcpp::wrap(loop_vd_ss_RWMH(XX, PP, AA, nalts, sumpxs, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores, sampler, min_osg));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -1166,8 +1183,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // loop_vd_ssQ_RWMH
-List loop_vd_ssQ_RWMH(vec const& XX, vec const& PP, mat const& AA, uvec const& nalts, vec const& sumpxs, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores);
-RcppExport SEXP _echoice2_loop_vd_ssQ_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP naltsSEXP, SEXP sumpxsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP) {
+List loop_vd_ssQ_RWMH(vec const& XX, vec const& PP, mat const& AA, uvec const& nalts, vec const& sumpxs, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores, std::string sampler, double min_osg);
+RcppExport SEXP _echoice2_loop_vd_ssQ_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP naltsSEXP, SEXP sumpxsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP, SEXP samplerSEXP, SEXP min_osgSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -1195,7 +1212,9 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type tunestart(tunestartSEXP);
     Rcpp::traits::input_parameter< int >::type progressinterval(progressintervalSEXP);
     Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
-    rcpp_result_gen = Rcpp::wrap(loop_vd_ssQ_RWMH(XX, PP, AA, nalts, sumpxs, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores));
+    Rcpp::traits::input_parameter< std::string >::type sampler(samplerSEXP);
+    Rcpp::traits::input_parameter< double >::type min_osg(min_osgSEXP);
+    rcpp_result_gen = Rcpp::wrap(loop_vd_ssQ_RWMH(XX, PP, AA, nalts, sumpxs, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores, sampler, min_osg));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -1244,6 +1263,54 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type N(NSEXP);
     Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
     rcpp_result_gen = Rcpp::wrap(vdss_LLs(THETAS, XX, PP, AA, nalts, sumpxs, ntasks, xfr, xto, lfr, lto, p, N, cores));
+    return rcpp_result_gen;
+END_RCPP
+}
+// vdssQ_LL
+vec vdssQ_LL(mat const& Theta, vec const& XX, vec const& PP, mat const& AA, uvec const& nalts, vec const& sumpxs, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int cores);
+RcppExport SEXP _echoice2_vdssQ_LL(SEXP ThetaSEXP, SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP naltsSEXP, SEXP sumpxsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP coresSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< mat const& >::type Theta(ThetaSEXP);
+    Rcpp::traits::input_parameter< vec const& >::type XX(XXSEXP);
+    Rcpp::traits::input_parameter< vec const& >::type PP(PPSEXP);
+    Rcpp::traits::input_parameter< mat const& >::type AA(AASEXP);
+    Rcpp::traits::input_parameter< uvec const& >::type nalts(naltsSEXP);
+    Rcpp::traits::input_parameter< vec const& >::type sumpxs(sumpxsSEXP);
+    Rcpp::traits::input_parameter< ivec const& >::type ntasks(ntasksSEXP);
+    Rcpp::traits::input_parameter< ivec const& >::type xfr(xfrSEXP);
+    Rcpp::traits::input_parameter< ivec const& >::type xto(xtoSEXP);
+    Rcpp::traits::input_parameter< ivec const& >::type lfr(lfrSEXP);
+    Rcpp::traits::input_parameter< ivec const& >::type lto(ltoSEXP);
+    Rcpp::traits::input_parameter< int >::type p(pSEXP);
+    Rcpp::traits::input_parameter< int >::type N(NSEXP);
+    Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
+    rcpp_result_gen = Rcpp::wrap(vdssQ_LL(Theta, XX, PP, AA, nalts, sumpxs, ntasks, xfr, xto, lfr, lto, p, N, cores));
+    return rcpp_result_gen;
+END_RCPP
+}
+// vdssQ_LLs
+mat vdssQ_LLs(cube const& THETAS, vec const& XX, vec const& PP, mat const& AA, uvec const& nalts, vec const& sumpxs, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int cores);
+RcppExport SEXP _echoice2_vdssQ_LLs(SEXP THETASSEXP, SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP naltsSEXP, SEXP sumpxsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP coresSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< cube const& >::type THETAS(THETASSEXP);
+    Rcpp::traits::input_parameter< vec const& >::type XX(XXSEXP);
+    Rcpp::traits::input_parameter< vec const& >::type PP(PPSEXP);
+    Rcpp::traits::input_parameter< mat const& >::type AA(AASEXP);
+    Rcpp::traits::input_parameter< uvec const& >::type nalts(naltsSEXP);
+    Rcpp::traits::input_parameter< vec const& >::type sumpxs(sumpxsSEXP);
+    Rcpp::traits::input_parameter< ivec const& >::type ntasks(ntasksSEXP);
+    Rcpp::traits::input_parameter< ivec const& >::type xfr(xfrSEXP);
+    Rcpp::traits::input_parameter< ivec const& >::type xto(xtoSEXP);
+    Rcpp::traits::input_parameter< ivec const& >::type lfr(lfrSEXP);
+    Rcpp::traits::input_parameter< ivec const& >::type lto(ltoSEXP);
+    Rcpp::traits::input_parameter< int >::type p(pSEXP);
+    Rcpp::traits::input_parameter< int >::type N(NSEXP);
+    Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
+    rcpp_result_gen = Rcpp::wrap(vdssQ_LLs(THETAS, XX, PP, AA, nalts, sumpxs, ntasks, xfr, xto, lfr, lto, p, N, cores));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -1622,8 +1689,8 @@ BEGIN_RCPP
 END_RCPP
 }
 // loop_ddpr_RWMH
-List loop_ddpr_RWMH(vec const& XX, vec const& PP, mat const& AA, uvec const& nalts, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores);
-RcppExport SEXP _echoice2_loop_ddpr_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP naltsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP) {
+List loop_ddpr_RWMH(vec const& XX, vec const& PP, mat const& AA, uvec const& nalts, ivec const& ntasks, ivec const& xfr, ivec const& xto, ivec const& lfr, ivec const& lto, int p, int N, int R, int keep, mat const& Bbar, mat const& A, double nu, mat const& V, int tuneinterval, double steptunestart, int tunelength, int tunestart, int progressinterval, int cores, std::string sampler);
+RcppExport SEXP _echoice2_loop_ddpr_RWMH(SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP naltsSEXP, SEXP ntasksSEXP, SEXP xfrSEXP, SEXP xtoSEXP, SEXP lfrSEXP, SEXP ltoSEXP, SEXP pSEXP, SEXP NSEXP, SEXP RSEXP, SEXP keepSEXP, SEXP BbarSEXP, SEXP ASEXP, SEXP nuSEXP, SEXP VSEXP, SEXP tuneintervalSEXP, SEXP steptunestartSEXP, SEXP tunelengthSEXP, SEXP tunestartSEXP, SEXP progressintervalSEXP, SEXP coresSEXP, SEXP samplerSEXP) {
 BEGIN_RCPP
     Rcpp::RObject rcpp_result_gen;
     Rcpp::RNGScope rcpp_rngScope_gen;
@@ -1650,7 +1717,8 @@ BEGIN_RCPP
     Rcpp::traits::input_parameter< int >::type tunestart(tunestartSEXP);
     Rcpp::traits::input_parameter< int >::type progressinterval(progressintervalSEXP);
     Rcpp::traits::input_parameter< int >::type cores(coresSEXP);
-    rcpp_result_gen = Rcpp::wrap(loop_ddpr_RWMH(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores));
+    Rcpp::traits::input_parameter< std::string >::type sampler(samplerSEXP);
+    rcpp_result_gen = Rcpp::wrap(loop_ddpr_RWMH(XX, PP, AA, nalts, ntasks, xfr, xto, lfr, lto, p, N, R, keep, Bbar, A, nu, V, tuneinterval, steptunestart, tunelength, tunestart, progressinterval, cores, sampler));
     return rcpp_result_gen;
 END_RCPP
 }
@@ -1676,6 +1744,49 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// ec_test_ll_grad
+Rcpp::List ec_test_ll_grad(std::string const& model, arma::vec const& theta, arma::vec const& XX, arma::vec const& PP, arma::mat const& AA, arma::mat const& AAf, arma::ivec const& taui, double tau_pr, arma::uvec const& nalts, arma::vec const& sumpxs, int ntask);
+RcppExport SEXP _echoice2_ec_test_ll_grad(SEXP modelSEXP, SEXP thetaSEXP, SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP AAfSEXP, SEXP tauiSEXP, SEXP tau_prSEXP, SEXP naltsSEXP, SEXP sumpxsSEXP, SEXP ntaskSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string const& >::type model(modelSEXP);
+    Rcpp::traits::input_parameter< arma::vec const& >::type theta(thetaSEXP);
+    Rcpp::traits::input_parameter< arma::vec const& >::type XX(XXSEXP);
+    Rcpp::traits::input_parameter< arma::vec const& >::type PP(PPSEXP);
+    Rcpp::traits::input_parameter< arma::mat const& >::type AA(AASEXP);
+    Rcpp::traits::input_parameter< arma::mat const& >::type AAf(AAfSEXP);
+    Rcpp::traits::input_parameter< arma::ivec const& >::type taui(tauiSEXP);
+    Rcpp::traits::input_parameter< double >::type tau_pr(tau_prSEXP);
+    Rcpp::traits::input_parameter< arma::uvec const& >::type nalts(naltsSEXP);
+    Rcpp::traits::input_parameter< arma::vec const& >::type sumpxs(sumpxsSEXP);
+    Rcpp::traits::input_parameter< int >::type ntask(ntaskSEXP);
+    rcpp_result_gen = Rcpp::wrap(ec_test_ll_grad(model, theta, XX, PP, AA, AAf, taui, tau_pr, nalts, sumpxs, ntask));
+    return rcpp_result_gen;
+END_RCPP
+}
+// ec_test_vd_bud1d
+Rcpp::List ec_test_vd_bud1d(std::string const& model, arma::vec const& theta, double logE_new, arma::vec const& XX, arma::vec const& PP, arma::mat const& AA, arma::mat const& AAf, arma::ivec const& taui, double tau_pr, arma::uvec const& nalts, arma::vec const& sumpxs, int ntask);
+RcppExport SEXP _echoice2_ec_test_vd_bud1d(SEXP modelSEXP, SEXP thetaSEXP, SEXP logE_newSEXP, SEXP XXSEXP, SEXP PPSEXP, SEXP AASEXP, SEXP AAfSEXP, SEXP tauiSEXP, SEXP tau_prSEXP, SEXP naltsSEXP, SEXP sumpxsSEXP, SEXP ntaskSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< std::string const& >::type model(modelSEXP);
+    Rcpp::traits::input_parameter< arma::vec const& >::type theta(thetaSEXP);
+    Rcpp::traits::input_parameter< double >::type logE_new(logE_newSEXP);
+    Rcpp::traits::input_parameter< arma::vec const& >::type XX(XXSEXP);
+    Rcpp::traits::input_parameter< arma::vec const& >::type PP(PPSEXP);
+    Rcpp::traits::input_parameter< arma::mat const& >::type AA(AASEXP);
+    Rcpp::traits::input_parameter< arma::mat const& >::type AAf(AAfSEXP);
+    Rcpp::traits::input_parameter< arma::ivec const& >::type taui(tauiSEXP);
+    Rcpp::traits::input_parameter< double >::type tau_pr(tau_prSEXP);
+    Rcpp::traits::input_parameter< arma::uvec const& >::type nalts(naltsSEXP);
+    Rcpp::traits::input_parameter< arma::vec const& >::type sumpxs(sumpxsSEXP);
+    Rcpp::traits::input_parameter< int >::type ntask(ntaskSEXP);
+    rcpp_result_gen = Rcpp::wrap(ec_test_vd_bud1d(model, theta, logE_new, XX, PP, AA, AAf, taui, tau_pr, nalts, sumpxs, ntask));
+    return rcpp_result_gen;
+END_RCPP
+}
 
 static const R_CallMethodDef CallEntries[] = {
     {"_echoice2_revd", (DL_FUNC) &_echoice2_revd, 3},
@@ -1686,13 +1797,13 @@ static const R_CallMethodDef CallEntries[] = {
     {"_echoice2_rmvn", (DL_FUNC) &_echoice2_rmvn, 3},
     {"_echoice2_ddl", (DL_FUNC) &_echoice2_ddl, 7},
     {"_echoice2_ddLLs", (DL_FUNC) &_echoice2_ddLLs, 13},
-    {"_echoice2_loop_dd_RWMH", (DL_FUNC) &_echoice2_loop_dd_RWMH, 23},
+    {"_echoice2_loop_dd_RWMH", (DL_FUNC) &_echoice2_loop_dd_RWMH, 24},
     {"_echoice2_ddlsr", (DL_FUNC) &_echoice2_ddlsr, 9},
-    {"_echoice2_loop_ddrs_RWMH", (DL_FUNC) &_echoice2_loop_ddrs_RWMH, 25},
+    {"_echoice2_loop_ddrs_RWMH", (DL_FUNC) &_echoice2_loop_ddrs_RWMH, 26},
     {"_echoice2_ddsrLLs", (DL_FUNC) &_echoice2_ddsrLLs, 15},
     {"_echoice2_ddlsrpr", (DL_FUNC) &_echoice2_ddlsrpr, 10},
     {"_echoice2_ddsrprLLs", (DL_FUNC) &_echoice2_ddsrprLLs, 16},
-    {"_echoice2_loop_ddrspr_RWMH", (DL_FUNC) &_echoice2_loop_ddrspr_RWMH, 25},
+    {"_echoice2_loop_ddrspr_RWMH", (DL_FUNC) &_echoice2_loop_ddrspr_RWMH, 26},
     {"_echoice2_dddem", (DL_FUNC) &_echoice2_dddem, 12},
     {"_echoice2_ddsrdem", (DL_FUNC) &_echoice2_ddsrdem, 13},
     {"_echoice2_ddsrprdem", (DL_FUNC) &_echoice2_ddsrprdem, 14},
@@ -1702,33 +1813,35 @@ static const R_CallMethodDef CallEntries[] = {
     {"_echoice2_vdl_e", (DL_FUNC) &_echoice2_vdl_e, 8},
     {"_echoice2_vd2LL", (DL_FUNC) &_echoice2_vd2LL, 14},
     {"_echoice2_vd2LLs", (DL_FUNC) &_echoice2_vd2LLs, 14},
-    {"_echoice2_loop_vd2_RWMH", (DL_FUNC) &_echoice2_loop_vd2_RWMH, 24},
+    {"_echoice2_loop_vd2_RWMH", (DL_FUNC) &_echoice2_loop_vd2_RWMH, 26},
     {"_echoice2_vdl_n", (DL_FUNC) &_echoice2_vdl_n, 8},
     {"_echoice2_vdnLL", (DL_FUNC) &_echoice2_vdnLL, 14},
     {"_echoice2_vdnLLs", (DL_FUNC) &_echoice2_vdnLLs, 14},
-    {"_echoice2_loop_vdn_RWMH", (DL_FUNC) &_echoice2_loop_vdn_RWMH, 24},
+    {"_echoice2_loop_vdn_RWMH", (DL_FUNC) &_echoice2_loop_vdn_RWMH, 26},
     {"_echoice2_vdl_sr_n", (DL_FUNC) &_echoice2_vdl_sr_n, 10},
     {"_echoice2_vdl_sr_e", (DL_FUNC) &_echoice2_vdl_sr_e, 10},
     {"_echoice2_vdsr2LL", (DL_FUNC) &_echoice2_vdsr2LL, 16},
     {"_echoice2_vdsr2LLs", (DL_FUNC) &_echoice2_vdsr2LLs, 16},
     {"_echoice2_vdsreLL", (DL_FUNC) &_echoice2_vdsreLL, 16},
     {"_echoice2_vdsreLLs", (DL_FUNC) &_echoice2_vdsreLLs, 16},
-    {"_echoice2_loop_vdsr_n_RWMH", (DL_FUNC) &_echoice2_loop_vdsr_n_RWMH, 26},
-    {"_echoice2_loop_vdsr_e_RWMH", (DL_FUNC) &_echoice2_loop_vdsr_e_RWMH, 26},
+    {"_echoice2_loop_vdsr_n_RWMH", (DL_FUNC) &_echoice2_loop_vdsr_n_RWMH, 28},
+    {"_echoice2_loop_vdsr_e_RWMH", (DL_FUNC) &_echoice2_loop_vdsr_e_RWMH, 28},
     {"_echoice2_vdl_srpr_n", (DL_FUNC) &_echoice2_vdl_srpr_n, 11},
     {"_echoice2_vdl_srpr_e", (DL_FUNC) &_echoice2_vdl_srpr_e, 11},
-    {"_echoice2_loop_vdsrpr_n_RWMH", (DL_FUNC) &_echoice2_loop_vdsrpr_n_RWMH, 26},
-    {"_echoice2_loop_vdsrpr_e_RWMH", (DL_FUNC) &_echoice2_loop_vdsrpr_e_RWMH, 26},
+    {"_echoice2_loop_vdsrpr_n_RWMH", (DL_FUNC) &_echoice2_loop_vdsrpr_n_RWMH, 28},
+    {"_echoice2_loop_vdsrpr_e_RWMH", (DL_FUNC) &_echoice2_loop_vdsrpr_e_RWMH, 28},
     {"_echoice2_vdsrprLL", (DL_FUNC) &_echoice2_vdsrprLL, 17},
     {"_echoice2_vdsrprLLs", (DL_FUNC) &_echoice2_vdsrprLLs, 17},
     {"_echoice2_vdsrpreLL", (DL_FUNC) &_echoice2_vdsrpreLL, 17},
     {"_echoice2_vdsrpreLLs", (DL_FUNC) &_echoice2_vdsrpreLLs, 17},
     {"_echoice2_vdl_ss", (DL_FUNC) &_echoice2_vdl_ss, 8},
-    {"_echoice2_loop_vd_ss_RWMH", (DL_FUNC) &_echoice2_loop_vd_ss_RWMH, 24},
+    {"_echoice2_loop_vd_ss_RWMH", (DL_FUNC) &_echoice2_loop_vd_ss_RWMH, 26},
     {"_echoice2_vdl_ssQ", (DL_FUNC) &_echoice2_vdl_ssQ, 8},
-    {"_echoice2_loop_vd_ssQ_RWMH", (DL_FUNC) &_echoice2_loop_vd_ssQ_RWMH, 24},
+    {"_echoice2_loop_vd_ssQ_RWMH", (DL_FUNC) &_echoice2_loop_vd_ssQ_RWMH, 26},
     {"_echoice2_vdss_LL", (DL_FUNC) &_echoice2_vdss_LL, 14},
     {"_echoice2_vdss_LLs", (DL_FUNC) &_echoice2_vdss_LLs, 14},
+    {"_echoice2_vdssQ_LL", (DL_FUNC) &_echoice2_vdssQ_LL, 14},
+    {"_echoice2_vdssQ_LLs", (DL_FUNC) &_echoice2_vdssQ_LLs, 14},
     {"_echoice2_vd_demand", (DL_FUNC) &_echoice2_vd_demand, 4},
     {"_echoice2_des_dem_vdm", (DL_FUNC) &_echoice2_des_dem_vdm, 11},
     {"_echoice2_des_dem_vdmn", (DL_FUNC) &_echoice2_des_dem_vdmn, 11},
@@ -1746,8 +1859,10 @@ static const R_CallMethodDef CallEntries[] = {
     {"_echoice2_ec_screen_prob_cpp", (DL_FUNC) &_echoice2_ec_screen_prob_cpp, 13},
     {"_echoice2_ec_screenpr_prob_cpp", (DL_FUNC) &_echoice2_ec_screenpr_prob_cpp, 14},
     {"_echoice2_ddlpr", (DL_FUNC) &_echoice2_ddlpr, 8},
-    {"_echoice2_loop_ddpr_RWMH", (DL_FUNC) &_echoice2_loop_ddpr_RWMH, 23},
+    {"_echoice2_loop_ddpr_RWMH", (DL_FUNC) &_echoice2_loop_ddpr_RWMH, 24},
     {"_echoice2_ddprdem", (DL_FUNC) &_echoice2_ddprdem, 12},
+    {"_echoice2_ec_test_ll_grad", (DL_FUNC) &_echoice2_ec_test_ll_grad, 11},
+    {"_echoice2_ec_test_vd_bud1d", (DL_FUNC) &_echoice2_ec_test_vd_bud1d, 12},
     {NULL, NULL, 0}
 };
 

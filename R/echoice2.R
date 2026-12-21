@@ -898,7 +898,21 @@ ec_estimates_screen=function(est,quantiles=c(.05,.95)){
 
 # Volumetric Demand Estimation --------------------------------------------
 
+.ec_validate_min_osg <- function(min_osg) {
+  if (is.null(min_osg)) return(-1.0)
+  if (!is.numeric(min_osg) || length(min_osg) != 1L || !is.finite(min_osg) || min_osg < 0) {
+    stop("`min_osg` must be NULL (auto 0.001 * maxspent) or a single finite non-negative number.")
+  }
+  as.numeric(min_osg)
+}
 
+.ec_tune_defaults <- function(sampler) {
+  if (sampler == "rwmh") {
+    list(tunestart = 500L, tunelength = 10000L)
+  } else {
+    list(tunestart = 300L, tunelength = 2500L)
+  }
+}
 
 #' Estimate volumetric demand model
 #'
@@ -909,6 +923,15 @@ ec_estimates_screen=function(est,quantiles=c(.05,.95)){
 #' @param keep A numeric, thinning factor
 #' @param cores An integer, no of CPU cores to use (default: auto-detect)
 #' @param error_dist A string defining the error term distribution, 'EV1' or 'Normal'
+#' @param sampler MCMC sampler for individual-level parameters: `'hmc'` (default,
+#'   preconditioned two-block short-HMC), `'rwmh'` (random-walk Metropolis-Hastings),
+#'   or `'barker'` (preconditioned two-block Barker). On EV1 volumetric models with
+#'   tied maximum-spend tasks and small `min_osg`, `'rwmh'` can mix very slowly near
+#'   the budget boundary (requiring hundreds of thousands of iterations); prefer `'hmc'`.
+#' @param min_osg Minimum outside-good expenditure floor added to each respondent's
+#'   maximum observed spend (`E > maxspent + min_osg`). Default `NULL` uses a
+#'   scale-invariant floor of `0.001 * maxspent` per respondent (`0` if `maxspent == 0`).
+#'   Set `0` for no floor or a positive number in dataset price units.
 #' @param control A list containing additional settings
 #' 
 #' @return An 'echoice2' draw object, in the form of a list
@@ -928,7 +951,13 @@ vd_est_vdm=
            keep=10,
            cores=NULL,
            error_dist="EV1",
+           sampler=c("hmc", "rwmh", "barker"),
+           min_osg=NULL,
            control=list(include_data=TRUE)){
+    
+    sampler <- match.arg(sampler)
+    min_osg_cpp <- .ec_validate_min_osg(min_osg)
+    td <- .ec_tune_defaults(sampler)
     
     #check input data
     if(!vd_check_long(vd)) stop("Check data")
@@ -986,8 +1015,10 @@ vd_est_vdm=
                      A=A, 
                      nu=nu,  
                      V=V, 
-                     tuneinterval = 30, steptunestart=.15, tunelength=10000, tunestart=500, 
-                     progressinterval=100, cores=cores)
+                     tuneinterval = 30, steptunestart=.15,
+                     tunelength=td$tunelength, tunestart=td$tunestart,
+                     progressinterval=100, cores=cores,
+                     sampler=sampler, min_osg=min_osg_cpp)
     }else{
       out=
         loop_vdn_RWMH( dat$XX, 
@@ -1008,8 +1039,10 @@ vd_est_vdm=
                        A=A, 
                        nu=nu,  
                        V=V, 
-                       tuneinterval = 30, steptunestart=.15, tunelength=10000, tunestart=500, 
-                       progressinterval=100, cores=cores)
+                       tuneinterval = 30, steptunestart=.15,
+                       tunelength=td$tunelength, tunestart=td$tunestart,
+                       progressinterval=100, cores=cores,
+                       sampler=sampler, min_osg=min_osg_cpp)
     }
     
     #Add data information
@@ -1021,6 +1054,8 @@ vd_est_vdm=
     out$ec_type="volumetric-compensatory"
     out$error_specification=error_dist
     out$ec_type_short="VD-comp"
+    out$sampler=sampler
+    out$min_osg=min_osg
     out$Prior=Prior
     
     attributes(out)$Af<-attributes(dat)$Af
@@ -1050,6 +1085,15 @@ vd_est_vdm=
 #' @param cores no of CPU cores to use (default: auto-detect)
 #' @param error_dist A string defining the error term distribution, 'EV1' or 'Normal' (default: 'EV1')
 #' @param price_screen A logical, indicating whether price tag screening should be estimated (default: TRUE)
+#' @param sampler MCMC sampler for individual-level parameters: `'hmc'` (default,
+#'   preconditioned two-block short-HMC), `'rwmh'` (random-walk Metropolis-Hastings),
+#'   or `'barker'` (preconditioned two-block Barker). On EV1 volumetric models with
+#'   tied maximum-spend tasks and small `min_osg`, `'rwmh'` can mix very slowly near
+#'   the budget boundary (requiring hundreds of thousands of iterations); prefer `'hmc'`.
+#' @param min_osg Minimum outside-good expenditure floor added to each respondent's
+#'   maximum observed spend (`E > maxspent + min_osg`). Default `NULL` uses a
+#'   scale-invariant floor of `0.001 * maxspent` per respondent (`0` if `maxspent == 0`).
+#'   Set `0` for no floor or a positive number in dataset price units.
 #' @param control list containing additional settings
 #' 
 #' 
@@ -1065,7 +1109,13 @@ vd_est_vdm_screen = function(vd,
                       cores=NULL,
                       error_dist="EV1",
                       price_screen=TRUE,
+                      sampler=c("hmc", "rwmh", "barker"),
+                      min_osg=NULL,
                       control=list(include_data=TRUE)){
+  
+  sampler <- match.arg(sampler)
+  min_osg_cpp <- .ec_validate_min_osg(min_osg)
+  td <- .ec_tune_defaults(sampler)
   
   #check input data
   if(!vd_check_long(vd)) stop("Check data")
@@ -1131,8 +1181,10 @@ vd_est_vdm_screen = function(vd,
                           R=R, keep=keep, 
                           Bbar=matrix(rep(0,ncol(dat$AA)+3),ncol=ncol(dat$AA)+3), A=0.01*diag(1), 
                           nu=ncol(dat$AA)+9,  V=(ncol(dat$AA)+9)*diag(ncol(dat$AA)+3), 
-                          tuneinterval = 30, steptunestart=.15, tunelength=10000, tunestart=500, 
-                          progressinterval=100, cores=cores)
+                          tuneinterval = 30, steptunestart=.15,
+                          tunelength=td$tunelength, tunestart=td$tunestart,
+                          progressinterval=100, cores=cores,
+                          sampler=sampler, min_osg=min_osg_cpp)
     }else{
       out=
         loop_vdsrpr_e_RWMH( dat$XX, 
@@ -1151,8 +1203,10 @@ vd_est_vdm_screen = function(vd,
                             R=R, keep=keep, 
                             Bbar=matrix(rep(0,ncol(dat$AA)+3),ncol=ncol(dat$AA)+3), A=0.01*diag(1), 
                             nu=ncol(dat$AA)+9,  V=(ncol(dat$AA)+9)*diag(ncol(dat$AA)+3), 
-                            tuneinterval = 30, steptunestart=.15, tunelength=10000, tunestart=500, 
-                            progressinterval=100, cores=cores)
+                            tuneinterval = 30, steptunestart=.15,
+                            tunelength=td$tunelength, tunestart=td$tunestart,
+                            progressinterval=100, cores=cores,
+                            sampler=sampler, min_osg=min_osg_cpp)
     }
   } else{
   
@@ -1174,8 +1228,10 @@ vd_est_vdm_screen = function(vd,
                        R=R, keep=keep, 
                        Bbar=matrix(rep(0,ncol(dat$AA)+3),ncol=ncol(dat$AA)+3), A=0.01*diag(1), 
                        nu=ncol(dat$AA)+9,  V=(ncol(dat$AA)+9)*diag(ncol(dat$AA)+3), 
-                       tuneinterval = 30, steptunestart=.15, tunelength=10000, tunestart=500, 
-                       progressinterval=100, cores=cores)
+                       tuneinterval = 30, steptunestart=.15,
+                       tunelength=td$tunelength, tunestart=td$tunestart,
+                       progressinterval=100, cores=cores,
+                       sampler=sampler, min_osg=min_osg_cpp)
     }else{
     out=
       loop_vdsrpr_n_RWMH( dat$XX, 
@@ -1194,8 +1250,10 @@ vd_est_vdm_screen = function(vd,
                         R=R, keep=keep, 
                         Bbar=matrix(rep(0,ncol(dat$AA)+3),ncol=ncol(dat$AA)+3), A=0.01*diag(1), 
                         nu=ncol(dat$AA)+9,  V=(ncol(dat$AA)+9)*diag(ncol(dat$AA)+3), 
-                        tuneinterval = 30, steptunestart=.15, tunelength=10000, tunestart=500, 
-                        progressinterval=100, cores=cores)
+                        tuneinterval = 30, steptunestart=.15,
+                        tunelength=td$tunelength, tunestart=td$tunestart,
+                        progressinterval=100, cores=cores,
+                        sampler=sampler, min_osg=min_osg_cpp)
     }
   
   }
@@ -1205,6 +1263,8 @@ vd_est_vdm_screen = function(vd,
   out$A_names<-colnames(dat$AA)
   out$parnames=c(colnames(dat$AA),'sigma','gamma','E')
   out$model_parnames=c('sigma','gamma','E')
+  out$sampler=sampler
+  out$min_osg=min_osg
   
   #Add model information
   if(!price_screen){
@@ -1246,6 +1306,15 @@ vd_est_vdm_screen = function(vd,
 #' @param R draws
 #' @param keep thinning
 #' @param cores no of CPU cores to use (default: auto-detect)
+#' @param sampler MCMC sampler for individual-level parameters: `'hmc'` (default,
+#'   preconditioned two-block short-HMC), `'rwmh'` (random-walk Metropolis-Hastings),
+#'   or `'barker'` (preconditioned two-block Barker). On EV1 volumetric models with
+#'   tied maximum-spend tasks and small `min_osg`, `'rwmh'` can mix very slowly near
+#'   the budget boundary (requiring hundreds of thousands of iterations); prefer `'hmc'`.
+#' @param min_osg Minimum outside-good expenditure floor added to each respondent's
+#'   maximum observed spend (`E > maxspent + min_osg`). Default `NULL` uses a
+#'   scale-invariant floor of `0.001 * maxspent` per respondent (`0` if `maxspent == 0`).
+#'   Set `0` for no floor or a positive number in dataset price units.
 #' @param control list containing additional settings
 #' @examples
 #' data(icecream)
@@ -1262,7 +1331,13 @@ vd_est_vdm_ss = function(vd,
                          R=100000, 
                          keep=10,
                          cores=NULL,
+                         sampler=c("hmc", "rwmh", "barker"),
+                         min_osg=NULL,
                          control=list(include_data=TRUE)){
+  
+  sampler <- match.arg(sampler)
+  min_osg_cpp <- .ec_validate_min_osg(min_osg)
+  td <- .ec_tune_defaults(sampler)
   
   #only supporting 1st and 2nd order
   if(!order==2){
@@ -1317,8 +1392,10 @@ vd_est_vdm_ss = function(vd,
                    A=A, 
                    nu=nu,  
                    V=V, 
-                   tuneinterval = 30, steptunestart=.15, tunelength=10000, tunestart=500, 
-                   progressinterval=100, cores=cores)
+                   tuneinterval = 30, steptunestart=.15,
+                   tunelength=td$tunelength, tunestart=td$tunestart,
+                   progressinterval=100, cores=cores,
+                   sampler=sampler, min_osg=min_osg_cpp)
   }else{
     out=
       loop_vd_ssQ_RWMH(dat$XX, 
@@ -1339,12 +1416,16 @@ vd_est_vdm_ss = function(vd,
                        A=A, 
                        nu=nu,  
                        V=V, 
-                       tuneinterval = 30, steptunestart=.15, tunelength=10000, tunestart=500, 
-                       progressinterval=100, cores=cores)    
+                       tuneinterval = 30, steptunestart=.15,
+                       tunelength=td$tunelength, tunestart=td$tunestart,
+                       progressinterval=100, cores=cores,
+                       sampler=sampler, min_osg=min_osg_cpp)
   }
   
   #Add data information
   out$A_names<-colnames(dat$AA)
+  out$sampler=sampler
+  out$min_osg=min_osg
   if(order==1){
     out$parnames=c(colnames(dat$AA),'xi','sigma','gamma','E')
     out$model_parnames=c('xi','sigma','gamma','E')
@@ -1600,18 +1681,34 @@ vd_LL_vdmss <- function(draw, vd, fromdraw=1){
     vd %>% 
     vd_long_tidy %>% vd_prepare
   
-  out<- 
-    vdss_LLs(draw$thetaDraw[,,seq(fromdraw,R)],
-           dat$XX,
-           dat$PP,
-           dat$AA, 
-           dat$nalts, 
-           dat$sumpxs, 
-           dat$ntasks, 
-           dat$xfr-1, dat$xto-1,
-           dat$lfr-1, dat$lto-1, 
-           ncol(draw$MUDraw), 
-           ncol(draw$thetaDraw))
+  if (identical(draw$ec_type, "volumetric-compensatory-setsize_quadratic") ||
+      identical(draw$ec_type_short, "VD-comp-ssq")) {
+    out <-
+      vdssQ_LLs(draw$thetaDraw[,,seq(fromdraw,R)],
+                dat$XX,
+                dat$PP,
+                dat$AA,
+                dat$nalts,
+                dat$sumpxs,
+                dat$ntasks,
+                dat$xfr-1, dat$xto-1,
+                dat$lfr-1, dat$lto-1,
+                ncol(draw$MUDraw),
+                ncol(draw$thetaDraw))
+  } else {
+    out <-
+      vdss_LLs(draw$thetaDraw[,,seq(fromdraw,R)],
+               dat$XX,
+               dat$PP,
+               dat$AA,
+               dat$nalts,
+               dat$sumpxs,
+               dat$ntasks,
+               dat$xfr-1, dat$xto-1,
+               dat$lfr-1, dat$lto-1,
+               ncol(draw$MUDraw),
+               ncol(draw$thetaDraw))
+  }
   
   return(out) 
 }
@@ -2152,6 +2249,9 @@ vd_dem_vdm_ss=function(vd,
 #' @param R draws
 #' @param keep thinning
 #' @param cores no of CPU cores to use (default: auto-detect)
+#' @param sampler MCMC sampler for individual-level parameters: `'hmc'` (default,
+#'   preconditioned short-HMC), `'rwmh'` (random-walk Metropolis-Hastings),
+#'   or `'barker'` (preconditioned Barker)
 #' @param control list containing additional settings
 #' @examples 
 #' data(icecream_discrete)
@@ -2166,7 +2266,11 @@ dd_est_hmnl = function(dd,
                        R=100000, 
                        keep=10,
                        cores=NULL,
+                       sampler=c("hmc", "rwmh", "barker"),
                        control=list(include_data=TRUE)){
+  
+  sampler <- match.arg(sampler)
+  td <- .ec_tune_defaults(sampler)
   
   #check input data
   if(!dd_check_long(dd)) stop("Check data")
@@ -2226,13 +2330,16 @@ dd_est_hmnl = function(dd,
                    A=A, 
                    nu=nu,  
                    V=V, 
-                   tuneinterval = 30, steptunestart=.15, tunelength=10000, tunestart=500, 
-                   progressinterval=100, cores=cores)
+                   tuneinterval = 30, steptunestart=.15,
+                   tunelength=td$tunelength, tunestart=td$tunestart,
+                   progressinterval=100, cores=cores,
+                   sampler=sampler)
   
   #Add data information
   out$A_names<-colnames(dat$AA)
   out$parnames<-c(colnames(dat$AA),'ln_beta_p')
   colnames(out$MUDraw)=c(colnames(dat$AA),'ln_beta_p')
+  out$sampler=sampler
   
   #Add model information
   out$ec_type="discrete-compensatory"
@@ -2264,6 +2371,9 @@ dd_est_hmnl = function(dd,
 #' @param R draws
 #' @param keep thinning
 #' @param cores no of CPU cores to use (default: auto-detect)
+#' @param sampler MCMC sampler for individual-level parameters: `'hmc'` (default,
+#'   preconditioned short-HMC), `'rwmh'` (random-walk Metropolis-Hastings),
+#'   or `'barker'` (preconditioned Barker)
 #' @param control list containing additional settings
 #' @examples 
 #' \donttest{
@@ -2281,7 +2391,11 @@ dd_est_hmnl_screen = function(dd,
                        R=100000,
                        keep=10,
                        cores=NULL,
+                       sampler=c("hmc", "rwmh", "barker"),
                        control=list(include_data=TRUE)){
+    
+    sampler <- match.arg(sampler)
+    td <- .ec_tune_defaults(sampler)
     
     #check input data
     if(!dd_check_long(dd)) stop("Check data")
@@ -2373,8 +2487,10 @@ dd_est_hmnl_screen = function(dd,
                     A=A, 
                     nu=nu,  
                     V=V, 
-                    tuneinterval = 30, steptunestart=.15, tunelength=10000, tunestart=500, 
-                    progressinterval=100, cores=cores)
+                    tuneinterval = 30, steptunestart=.15,
+                    tunelength=td$tunelength, tunestart=td$tunestart,
+                    progressinterval=100, cores=cores,
+                    sampler=sampler)
     }else{
       out=
         loop_ddrspr_RWMH(dat$XX, 
@@ -2396,8 +2512,10 @@ dd_est_hmnl_screen = function(dd,
                          A=A, 
                          nu=nu,  
                          V=V, 
-                         tuneinterval = 30, steptunestart=.15, tunelength=10000, tunestart=500, 
-                         progressinterval=100, cores=cores) 
+                         tuneinterval = 30, steptunestart=.15,
+                         tunelength=td$tunelength, tunestart=td$tunestart,
+                         progressinterval=100, cores=cores,
+                         sampler=sampler) 
     }
     
   
@@ -2406,6 +2524,7 @@ dd_est_hmnl_screen = function(dd,
     out$Af_names<-colnames(dat$AAf)
     out$parnames=c(colnames(dat$AA),'ln_beta_p')
     colnames(out$MUDraw)=c(colnames(dat$AA),'ln_beta_p')
+    out$sampler=sampler
     
     #Add model information
     if(!price_screen){

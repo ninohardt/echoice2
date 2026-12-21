@@ -10,6 +10,7 @@ dd_est_hmnl_screen(
   R = 1e+05,
   keep = 10,
   cores = NULL,
+  sampler = c("hmc", "rwmh", "barker"),
   control = list(include_data = TRUE)
 )
 }
@@ -23,6 +24,10 @@ dd_est_hmnl_screen(
 \item{keep}{thinning}
 
 \item{cores}{no of CPU cores to use (default: auto-detect)}
+
+\item{sampler}{MCMC sampler for individual-level parameters: \code{'hmc'} (default,
+preconditioned short-HMC), \code{'rwmh'} (random-walk Metropolis-Hastings),
+or \code{'barker'} (preconditioned Barker)}
 
 \item{control}{list containing additional settings}
 }
