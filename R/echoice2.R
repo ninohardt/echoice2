@@ -3204,9 +3204,11 @@ ec_dem_eval = function(de){
 #'  icecream%>% dplyr::filter(id<100) %>% pull('Brand')=="Store",
 #'  c(.75,1,1.25),vd_dem_vdm,icecream_est)
 #' #optional plot
-#' # dem_scenarios %>% 
-#' #   do.call('rbind',.) %>%
-#' #   ggplot(aes(x=scenario,y=`E(demand)`,color=Flavor)) + geom_line()
+#' # dem_scenarios %>%
+#' #   dplyr::bind_rows() %>%
+#' #   dplyr::group_by(scenario, Brand) %>%
+#' #   dplyr::summarise(demand = sum(`E(demand)`), .groups = "drop") %>%
+#' #   ggplot(aes(x = scenario, y = demand, color = Brand)) + geom_line()
 #' }
 #' 
 #' @seealso [ec_gen_err_normal()] to generate error realization from Normal distribution,
@@ -3229,7 +3231,7 @@ ec_demcurve=function(ec_long,
   
   #get key attributes
   attr_names=ec_long %>% 
-    select_if(!(colnames(.)%in%c('id','task','alt','p'))) %>% colnames
+    select_if(!(colnames(.)%in%c('id','task','alt','x','p'))) %>% colnames
   
   #output
   out=list()
@@ -3253,7 +3255,7 @@ ec_demcurve=function(ec_long,
       
       out[[kk]]=
         testmarket_temp %>% 
-        demfun(est=draws) %>% 
+        demfun(est=draws, epsilon_not=epsilon_not) %>% 
         ec_dem_aggregate(attr_names )%>% ec_dem_summarise  %>% select(-.demdraws) %>%
         bind_cols( scenario=rel_pricerange[kk])
     }  
@@ -3308,7 +3310,7 @@ ec_demcurve_inci=function(ec_long,
   
   #get key attributes
   attr_names=ec_long %>% 
-    select_if(!(colnames(.)%in%c('id','task','alt','p'))) %>% colnames
+    select_if(!(colnames(.)%in%c('id','task','alt','x','p'))) %>% colnames
   
   #output
   out=list()
@@ -3332,7 +3334,7 @@ ec_demcurve_inci=function(ec_long,
       
       out[[kk]]=
         testmarket_temp %>% 
-        demfun(est=draws) %>% mutate(.demdraws=map(.demdraws, sign))%>%
+        demfun(est=draws, epsilon_not=epsilon_not) %>% mutate(.demdraws=map(.demdraws, sign))%>%
         ec_dem_aggregate(attr_names )%>% ec_dem_summarise  %>% select(-.demdraws) %>%
         bind_cols( scenario=rel_pricerange[kk])
     }  
@@ -3388,7 +3390,7 @@ ec_demcurve_cond_dem=function(ec_long,
   
   #get key attributes
   attr_names=ec_long %>% 
-    select_if(!(colnames(.)%in%c('id','task','alt','p'))) %>% colnames
+    select_if(!(colnames(.)%in%c('id','task','alt','x','p'))) %>% colnames
   
   #output
   out=list()
@@ -3446,7 +3448,7 @@ ec_demcurve_cond_dem=function(ec_long,
       
       dem_temp=
         testmarket_temp %>%
-        demfun(est=draws) %>%
+        demfun(est=draws, epsilon_not=epsilon_not) %>%
         tibble::add_column(.isfocal=focal_product) %>%
         dplyr::filter(.isfocal)%>% select(-.isfocal) 
       

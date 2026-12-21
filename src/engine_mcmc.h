@@ -49,7 +49,7 @@ struct McmcProgressTimer {
 
   void finish() const {
     const std::time_t now_t = std::time(nullptr);
-    Rprintf("MCMC complete\n");
+    Rprintf("\nMCMC complete\n");
     Rprintf(" Total Time Elapsed: %.2f minutes\n", std::difftime(now_t, start_t) / 60.0);
   }
 };

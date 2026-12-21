@@ -583,3 +583,24 @@ test_that("HMC, Barker, and RWMH target the same posterior on DD and VD (skipped
   check_pair_strict(vd_brk, vd_rw,  601L, 1101L)
   check_pair_strict(vd_hmc, vd_brk, 601L, 601L)
 })
+
+
+test_that("ec_demcurve excludes x from grouping and forwards epsilon_not", {
+  data(icecream)
+  ic10 <- dplyr::filter(icecream, id <= 10)
+  set.seed(91)
+  est <- vd_est_vdm(ic10, R = 60, keep = 10, cores = 2)
+  eps <- ec_gen_err_ev1(ic10, est)
+  focal <- ic10$Brand == "Store"
+
+  dem2 <- function(...) vd_dem_vdm(..., cores = 2)
+  dc1 <- ec_demcurve(ic10, focal, c(0.75, 1.0, 1.25), dem2, est, epsilon_not = eps)
+  dc2 <- ec_demcurve(ic10, focal, c(0.75, 1.0, 1.25), dem2, est, epsilon_not = eps)
+  expect_false("x" %in% names(dc1[[1]]))
+  expect_identical(dc1, dc2)
+
+  # Focal brand total demand should decrease monotonically with price under fixed epsilon_not
+  store_dem <- vapply(dc1, function(df) sum(df[["E(demand)"]][df$Brand == "Store"]), numeric(1))
+  expect_gt(store_dem[1], store_dem[2])
+  expect_gt(store_dem[2], store_dem[3])
+})

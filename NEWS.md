@@ -53,6 +53,9 @@
 * Fixed `vd_LL_vdmss()` always calling the linear set-size log-likelihood even
   for quadratic (`order = 2`) set-size fits (added `vdssQ_LL()` / `vdssQ_LLs()`
   dispatch).
+* Fixed `ec_demcurve()`, `ec_demcurve_inci()`, and `ec_demcurve_cond_dem()`
+  grouping by the observed quantity column `x` and omitting `epsilon_not` when
+  calling `dem_fun()`.
 
 ## Internal improvements
 

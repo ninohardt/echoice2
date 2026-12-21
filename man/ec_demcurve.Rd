@@ -44,9 +44,11 @@ ec_demcurve(icecream\%>\% dplyr::filter(id<100),
  icecream\%>\% dplyr::filter(id<100) \%>\% pull('Brand')=="Store",
  c(.75,1,1.25),vd_dem_vdm,icecream_est)
 #optional plot
-# dem_scenarios \%>\% 
-#   do.call('rbind',.) \%>\%
-#   ggplot(aes(x=scenario,y=`E(demand)`,color=Flavor)) + geom_line()
+# dem_scenarios \%>\%
+#   dplyr::bind_rows() \%>\%
+#   dplyr::group_by(scenario, Brand) \%>\%
+#   dplyr::summarise(demand = sum(`E(demand)`), .groups = "drop") \%>\%
+#   ggplot(aes(x = scenario, y = demand, color = Brand)) + geom_line()
 }
 
 }
