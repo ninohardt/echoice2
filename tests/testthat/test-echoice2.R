@@ -604,3 +604,67 @@ test_that("ec_demcurve excludes x from grouping and forwards epsilon_not", {
   expect_gt(store_dem[1], store_dem[2])
   expect_gt(store_dem[2], store_dem[3])
 })
+
+
+test_that("Legacy prediction, likelihood, screening, thinning and trace handle ids, order and burnin", {
+  data(icecream)
+  data(icecream_discrete)
+  ic10 <- dplyr::filter(icecream, id <= 10)
+  icd10 <- dplyr::filter(icecream_discrete, id <= 10)
+  quiet <- function(expr) { utils::capture.output(out <- suppressMessages(expr)); out }
+
+  set.seed(111)
+  ev_sp <- quiet(vd_est_vdm_screen(ic10, R = 1100, keep = 50, cores = 2, price_screen = TRUE))
+  ev_ss <- quiet(vd_est_vdm_ss(ic10, order = 2, R = 60, keep = 10, cores = 2))
+  ed    <- quiet(dd_est_hmnl(icd10, R = 60, keep = 10, cores = 2))
+  ed_sp <- quiet(dd_est_hmnl_screen(icd10, R = 1100, keep = 50, cores = 2, price_screen = TRUE))
+
+  # Respondent id matching (subset and single respondent)
+  full_dd <- quiet(dd_dem(icd10, ed, prob = TRUE, cores = 2))
+  sub_dd  <- quiet(dd_dem(dplyr::filter(icd10, id %in% c(4, 9)), ed, prob = TRUE, cores = 2))
+  expect_equal(sub_dd$.demdraws, full_dd$.demdraws[full_dd$id %in% c(4, 9)])
+
+  full_ddsr <- quiet(dd_dem_sr(icd10, ed_sp, prob = TRUE, cores = 2))
+  sub_ddsr  <- quiet(dd_dem_sr(dplyr::filter(icd10, id == 7), ed_sp, prob = TRUE, cores = 2))
+  expect_equal(sub_ddsr$.demdraws, full_ddsr$.demdraws[full_ddsr$id == 7])
+
+  full_scr <- quiet(ec_screenprob_sr(ic10, ev_sp, cores = 2))
+  sub_scr  <- quiet(ec_screenprob_sr(dplyr::filter(ic10, id %in% c(5, 10)), ev_sp, cores = 2))
+  expect_equal(sub_scr$.screendraws, full_scr$.screendraws[full_scr$id %in% c(5, 10)])
+
+  # Unsorted rows (including epsilon_not and Af alignment)
+  set.seed(112)
+  o <- sample(nrow(ic10))
+  eps <- ec_gen_err_ev1(ic10, ev_sp)
+  p_ord <- quiet(vd_dem_vdm_screen(ic10, ev_sp, epsilon_not = eps, cores = 2))
+  p_shf <- quiet(vd_dem_vdm_screen(ic10[o, ], ev_sp, epsilon_not = eps[o, ], cores = 2))
+  expect_equal(p_shf$.demdraws, p_ord$.demdraws[o])
+
+  eps_ss <- ec_gen_err_ev1(ic10, ev_ss)
+  p_ss_ord <- quiet(vd_dem_vdm_ss(ic10, ev_ss, epsilon_not = eps_ss, cores = 2))
+  p_ss_shf <- quiet(vd_dem_vdm_ss(ic10[o, ], ev_ss, epsilon_not = eps_ss[o, ], cores = 2))
+  expect_equal(p_ss_shf$.demdraws, p_ss_ord$.demdraws[o])
+
+  # Legacy *_LL_* with subset, single respondent, and unsorted rows
+  ll_full <- quiet(vd_LL_vdm_screen(ev_sp, ic10))
+  ll_sub  <- quiet(vd_LL_vdm_screen(ev_sp, dplyr::filter(ic10, id == 7)))
+  ll_shf  <- quiet(vd_LL_vdm_screen(ev_sp, ic10[o, ]))
+  expect_equal(ll_sub, ll_full[7, , drop = FALSE])
+  expect_equal(ll_shf, ll_full)
+
+  ll_dd_full <- quiet(dd_LL_sr(ed_sp, icd10))
+  ll_dd_sub  <- quiet(dd_LL_sr(ed_sp, dplyr::filter(icd10, id %in% c(3, 10))))
+  expect_equal(ll_dd_sub, ll_dd_full[c(3, 10), , drop = FALSE])
+
+  expect_error(quiet(dd_dem(dplyr::mutate(icd10, id = id + 100L), ed, cores = 2)), "no estimates")
+
+  # vd_thin_draw thins price-screening draws and loglikeM cleanly
+  th <- suppressMessages(vd_thin_draw(ev_sp, 0.5))
+  expect_equal(ncol(th$tau_pr_draw), dim(th$thetaDraw)[3])
+  expect_equal(nrow(th$prscreenMuSigDraw), dim(th$thetaDraw)[3])
+  expect_equal(ncol(th$loglikeM), dim(th$thetaDraw)[3])
+
+  # ec_trace_MU respects burnin
+  tr <- ec_trace_MU(ev_sp, burnin = 10)
+  expect_gt(min(tr$data$draw), 10)
+})

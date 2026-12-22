@@ -1477,8 +1477,49 @@ vd_est_vdm_ss = function(vd,
 #' loglls<-vd_LL_vdm(icecream_est, icecream, fromdraw = 2)
 #' dim(loglls)
 #' @return N x Draws Matrix of log-Likelihood values
+# Align respondent parameters and row ordering for legacy *_dem_* / *_LL_* / ec_screenprob_sr
+.ec_align_legacy <- function(data, est, epsilon_not = NULL) {
+  row_order <- order(as.integer(data$id), data$task, data$alt)
+  data_sorted <- data[row_order, , drop = FALSE]
+  eps_sorted <- if (!is.null(epsilon_not)) {
+    if (is.matrix(epsilon_not) || is.array(epsilon_not)) {
+      epsilon_not[row_order, , drop = FALSE]
+    } else {
+      epsilon_not[row_order]
+    }
+  } else {
+    NULL
+  }
+
+  data_ids <- sort(unique(as.integer(data_sorted$id)))
+  est_aligned <- est
+  if (!is.null(est$dat) && !is.null(est$dat$idx) && !is.null(est$dat$idx$id)) {
+    est_ids <- sort(unique(as.integer(est$dat$idx$id)))
+    if (length(est_ids) == dim(est$thetaDraw)[2]) {
+      pos <- match(data_ids, est_ids)
+      if (anyNA(pos)) {
+        bad <- data_ids[is.na(pos)]
+        stop("Model has no estimates for respondent id(s): ",
+             paste(utils::head(bad, 5), collapse = ", "),
+             if (length(bad) > 5) ", ...", call. = FALSE)
+      }
+      if (!identical(pos, seq_len(length(est_ids)))) {
+        est_aligned$thetaDraw <- est$thetaDraw[, pos, , drop = FALSE]
+        if (!is.null(est$tauDraw))     est_aligned$tauDraw     <- est$tauDraw[, pos, , drop = FALSE]
+        if (!is.null(est$tau_pr_draw)) est_aligned$tau_pr_draw <- est$tau_pr_draw[pos, , drop = FALSE]
+      }
+    }
+  }
+
+  list(data = data_sorted, est = est_aligned, epsilon_not = eps_sorted,
+       inv_order = order(row_order), n_resp = length(data_ids))
+}
+
 #' @export
 vd_LL_vdm <- function(draw, vd, fromdraw=1){
+  
+  al <- .ec_align_legacy(vd, draw)
+  draw <- al$est
   
   #Number of draws total
   R=dim(draw$thetaDraw)[3]
@@ -1494,13 +1535,15 @@ vd_LL_vdm <- function(draw, vd, fromdraw=1){
   
   #prepare data
   dat <- 
-    vd %>% 
+    al$data %>% 
     vd_long_tidy %>% vd_prepare
+  
+  th <- draw$thetaDraw[,,seq(fromdraw,R),drop=FALSE]
   
   #get LLs
   if(error_specification=="EV1"){
   out<- 
-    vd2LLs(draw$thetaDraw[,,seq(fromdraw,R)],
+    vd2LLs(th,
              dat$XX,
              dat$PP,
              dat$AA, 
@@ -1510,12 +1553,12 @@ vd_LL_vdm <- function(draw, vd, fromdraw=1){
              dat$xfr-1, dat$xto-1,
              dat$lfr-1, dat$lto-1, 
              ncol(draw$MUDraw), 
-             ncol(draw$thetaDraw))
+             dim(th)[2])
   }
   
   if(error_specification=="Normal"){
     out<- 
-      vdnLLs(draw$thetaDraw[,,seq(fromdraw,R)],
+      vdnLLs(th,
              dat$XX,
              dat$PP,
              dat$AA, 
@@ -1525,7 +1568,7 @@ vd_LL_vdm <- function(draw, vd, fromdraw=1){
              dat$xfr-1, dat$xto-1,
              dat$lfr-1, dat$lto-1, 
              ncol(draw$MUDraw), 
-             ncol(draw$thetaDraw))
+             dim(th)[2])
   }
   return(out) 
 }
@@ -1548,6 +1591,9 @@ vd_LL_vdm <- function(draw, vd, fromdraw=1){
 #' @export
 vd_LL_vdm_screen <- function(draw, vd, fromdraw=1){
   
+  al <- .ec_align_legacy(vd, draw)
+  draw <- al$est
+  
   #Number of draws total
   R=dim(draw$thetaDraw)[3]
   
@@ -1565,83 +1611,85 @@ vd_LL_vdm_screen <- function(draw, vd, fromdraw=1){
 
   #prepare data
   dat <- 
-    vd %>% 
+    al$data %>% 
     vd_long_tidy %>% vd_prepare
   
   #screening-relevant data
-  dat$Af <- vd %>% vd_long_tidy %>% 
-    attributes() %>% `[[`('Af') %>% as.matrix()
+  Af_mat <- attributes(dat)$Af %>% as.matrix()
+  th  <- draw$thetaDraw[,,seq(fromdraw,R),drop=FALSE]
+  tau <- draw$tauDraw[,,seq(fromdraw,R),drop=FALSE]
+  N_cur <- dim(th)[2]
 
   out<-NULL
   
   if(error_specification == "Normal"){
     if(screening_model_type=="volumetric-conjunctive"){
       out<- 
-        vdsr2LLs(draw$thetaDraw[,,seq(fromdraw,R)],
-                 draw$tauDraw[,,seq(fromdraw,R)],
+        vdsr2LLs(th,
+                 tau,
                  dat$XX,
                  dat$PP,
                  dat$AA, 
-                 attributes(dat)$Af%>%as.matrix(), 
+                 Af_mat, 
                  dat$nalts, 
                  dat$sumpxs, 
                  dat$ntasks, 
                  dat$xfr-1, dat$xto-1,
                  dat$lfr-1, dat$lto-1, 
                  ncol(draw$MUDraw), 
-                 ncol(draw$thetaDraw))
+                 N_cur)
     }
     if(screening_model_type=="volumetric-conjunctive-pr"){
       out<- 
-        vdsrprLLs(draw$thetaDraw[,,seq(fromdraw,R)],
-                  draw$tauDraw[,,seq(fromdraw,R)],
-                  draw$tau_pr_draw[,seq(fromdraw,R)], 
+        vdsrprLLs(th,
+                  tau,
+                  draw$tau_pr_draw[,seq(fromdraw,R),drop=FALSE], 
                   dat$XX,
                   dat$PP,
                   dat$AA, 
-                  attributes(dat)$Af%>%as.matrix(), 
+                  Af_mat, 
                   dat$nalts, 
                   dat$sumpxs, 
                   dat$ntasks, 
                   dat$xfr-1, dat$xto-1,
                   dat$lfr-1, dat$lto-1, 
                   ncol(draw$MUDraw), 
-                  ncol(draw$thetaDraw))
+                  N_cur)
     }
     
   }else{
     if(screening_model_type=="volumetric-conjunctive"){
       out<- 
-        vdsreLLs(draw$thetaDraw[,,seq(fromdraw,R)],
-                 draw$tauDraw[,,seq(fromdraw,R)],
+        vdsreLLs(th,
+                 tau,
                  dat$XX,
                  dat$PP,
                  dat$AA, 
-                 attributes(dat)$Af%>%as.matrix(), 
+                 Af_mat, 
                  dat$nalts, 
                  dat$sumpxs, 
                  dat$ntasks, 
                  dat$xfr-1, dat$xto-1,
                  dat$lfr-1, dat$lto-1, 
                  ncol(draw$MUDraw), 
-                 ncol(draw$thetaDraw))
+                 N_cur)
     }
     if(screening_model_type=="volumetric-conjunctive-pr"){
       out<-
-        vdsrpreLLs(draw$thetaDraw[,,seq(fromdraw,R)],
-                   draw$tauDraw[,,seq(fromdraw,R)],
-                   draw$tau_pr_draw[,seq(fromdraw,R)], 
+        vdsrpreLLs(th,
+                   tau,
+                   draw$tau_pr_draw[,seq(fromdraw,R),drop=FALSE], 
                    dat$XX,
                    dat$PP,
                    dat$AA, 
-                   attributes(dat)$Af%>%as.matrix(), 
+                   Af_mat, 
                    dat$nalts, 
                    dat$sumpxs, 
                    dat$ntasks, 
                    dat$xfr-1, dat$xto-1,
                    dat$lfr-1, dat$lto-1, 
                    ncol(draw$MUDraw), 
-                   ncol(draw$thetaDraw))
+                   N_cur)
     }
 
   }
@@ -1671,6 +1719,9 @@ vd_LL_vdm_screen <- function(draw, vd, fromdraw=1){
 #' @export
 vd_LL_vdmss <- function(draw, vd, fromdraw=1){
   
+  al <- .ec_align_legacy(vd, draw)
+  draw <- al$est
+  
   #Number of draws total
   R=dim(draw$thetaDraw)[3]
   
@@ -1678,13 +1729,15 @@ vd_LL_vdmss <- function(draw, vd, fromdraw=1){
   fromdraw=as.integer(fromdraw)
   
   dat <- 
-    vd %>% 
+    al$data %>% 
     vd_long_tidy %>% vd_prepare
+  
+  th <- draw$thetaDraw[,,seq(fromdraw,R),drop=FALSE]
   
   if (identical(draw$ec_type, "volumetric-compensatory-setsize_quadratic") ||
       identical(draw$ec_type_short, "VD-comp-ssq")) {
     out <-
-      vdssQ_LLs(draw$thetaDraw[,,seq(fromdraw,R)],
+      vdssQ_LLs(th,
                 dat$XX,
                 dat$PP,
                 dat$AA,
@@ -1694,10 +1747,10 @@ vd_LL_vdmss <- function(draw, vd, fromdraw=1){
                 dat$xfr-1, dat$xto-1,
                 dat$lfr-1, dat$lto-1,
                 ncol(draw$MUDraw),
-                ncol(draw$thetaDraw))
+                dim(th)[2])
   } else {
     out <-
-      vdss_LLs(draw$thetaDraw[,,seq(fromdraw,R)],
+      vdss_LLs(th,
                dat$XX,
                dat$PP,
                dat$AA,
@@ -1707,7 +1760,7 @@ vd_LL_vdmss <- function(draw, vd, fromdraw=1){
                dat$xfr-1, dat$xto-1,
                dat$lfr-1, dat$lto-1,
                ncol(draw$MUDraw),
-               ncol(draw$thetaDraw))
+               dim(th)[2])
   }
   
   return(out) 
@@ -1818,14 +1871,19 @@ vd_dem_vdm=function(vd,
   }
   message(paste0("Using ",cores," cores"))
   
+  #align respondents by id and preserve input row order
+  al <- .ec_align_legacy(vd, est, epsilon_not)
+  est <- al$est
+  epsilon_not <- al$epsilon_not
+  
   #re-arrange data
   if(tidy){
     dat <- 
-      vd %>% 
+      al$data %>% 
       vd_long_tidy %>% vd_prepare_nox()
   }else{
     dat <- 
-      vd  %>% vd_prepare_nox()
+      al$data  %>% vd_prepare_nox()
   }
   
   #demand sim
@@ -1879,9 +1937,9 @@ vd_dem_vdm=function(vd,
   }
   
   attributes(out)=NULL
-  #add draws to data tibble
+  #add draws to data tibble in original row order
   vd=as_tibble(vd, .name_repair = "unique")
-  vd$.demdraws<-map(out,drop)  
+  vd$.demdraws<-map(out[al$inv_order],drop)  
   
   #add attributes
   attributes(vd)$attr_names <- vd %>% colnames %>% setdiff(c("id","task","alt","x","p" )) %>% grep('^\\.', ., value = TRUE, invert = TRUE)
@@ -1953,13 +2011,17 @@ vd_dem_vdm_screen=function(vd,
   message(paste0("Using ",cores," cores"))
   
   
+  #align respondents by id and preserve input row order
+  al <- .ec_align_legacy(vd, est, epsilon_not)
+  est <- al$est
+  epsilon_not <- al$epsilon_not
+  
   #re-arrange data
-  dat <- 
-    vd %>% 
-    vd_long_tidy %>% vd_prepare_nox()
+  vd_tidy <- al$data %>% vd_long_tidy
+  dat <- vd_tidy %>% vd_prepare_nox()
   
   #screening-relevant data
-  dat$Af <- vd %>% vd_long_tidy %>%attributes() %>% `[[`('Af') %>% as.matrix()
+  dat$Af <- attributes(vd_tidy)$Af %>% as.matrix()
   
   #demand sim
   if(is.null(epsilon_not)){
@@ -2082,9 +2144,9 @@ vd_dem_vdm_screen=function(vd,
   }
   
   attributes(out)=NULL
-  #add draws to data tibble
+  #add draws to data tibble in original row order
   vd=as_tibble(vd, .name_repair = "unique")
-  vd$.demdraws<-map(out,drop)   
+  vd$.demdraws<-map(out[al$inv_order],drop)   
   
   #add attributes
   attributes(vd)$attr_names <- 
@@ -2145,9 +2207,14 @@ vd_dem_vdm_ss=function(vd,
   }
   message(paste0("Using ",cores," cores"))
   
+  #align respondents by id and preserve input row order
+  al <- .ec_align_legacy(vd, est, epsilon_not)
+  est <- al$est
+  epsilon_not <- al$epsilon_not
+  
   #re-arrange data
   dat <- 
-    vd %>% 
+    al$data %>% 
     vd_long_tidy %>% vd_prepare_nox()
   
   #demand sim
@@ -2219,9 +2286,9 @@ vd_dem_vdm_ss=function(vd,
   
 
   attributes(out)=NULL
-  #add draws to data tibble
+  #add draws to data tibble in original row order
   vd=as_tibble(vd, .name_repair = "unique")
-  vd$.demdraws<-map(out,drop)  
+  vd$.demdraws<-map(out[al$inv_order],drop)  
   
   #add attributes
   attributes(vd)$attr_names <- vd %>% colnames %>% setdiff(c("id","task","alt","x","p" )) %>% grep('^\\.', ., value = TRUE, invert = TRUE)
@@ -2576,15 +2643,19 @@ dd_est_hmnl_screen = function(dd,
 #' @export
 dd_LL <- function(draw, dd, fromdraw=1){
   
+  al <- .ec_align_legacy(dd, draw)
+  draw <- al$est
   R=dim(draw$thetaDraw)[3]
   
   dat <- 
-    dd %>% 
+    al$data %>% 
       vd_long_tidy %>% 
         vd_prepare
   
+  th <- draw$thetaDraw[,,seq(fromdraw,R),drop=FALSE]
+  
   out<- 
-    ddLLs(draw$thetaDraw[,,seq(fromdraw,R)],
+    ddLLs(th,
            dat$XX,
            dat$PP,
            dat$AA, 
@@ -2593,7 +2664,7 @@ dd_LL <- function(draw, dd, fromdraw=1){
            dat$xfr-1, dat$xto-1,
            dat$lfr-1, dat$lto-1, 
            ncol(draw$MUDraw), 
-           ncol(draw$thetaDraw))
+           dim(th)[2])
   
   return(out) 
 }
@@ -2615,6 +2686,8 @@ dd_LL <- function(draw, dd, fromdraw=1){
 #' @export
 dd_LL_sr <- function(draw, dd, fromdraw=1){
   
+  al <- .ec_align_legacy(dd, draw)
+  draw <- al$est
   model_type = draw$ec_type
   #"discrete-conjunctive" "discrete-conjunctive-pr"
   
@@ -2623,42 +2696,47 @@ dd_LL_sr <- function(draw, dd, fromdraw=1){
   out=NULL
   
   dat <- 
-    dd %>% 
+    al$data %>% 
     vd_long_tidy %>% 
     vd_prepare
   
+  Af_mat <- attributes(dat)$Af %>% as.matrix()
+  th  <- draw$thetaDraw[,,seq(fromdraw,R),drop=FALSE]
+  tau <- draw$tauDraw[,,seq(fromdraw,R),drop=FALSE]
+  N_cur <- dim(th)[2]
+  
   if(model_type=="discrete-conjunctive"){
   out<- 
-    ddsrLLs(draw$thetaDraw[,,seq(fromdraw,R)],
-            draw$tauDraw[,,seq(fromdraw,R)],
+    ddsrLLs(th,
+            tau,
             dat$XX,
             dat$PP,
             dat$AA, 
-            attributes(dat)$Af%>%as.matrix(), 
+            Af_mat, 
             dat$nalts, 
             dat$ntasks, 
             dat$xfr-1, dat$xto-1,
             dat$lfr-1, dat$lto-1, 
             ncol(draw$MUDraw), 
-            ncol(draw$thetaDraw))
+            N_cur)
   }
   
   
   if(model_type=="discrete-conjunctive-pr"){
     out<- 
-      ddsrprLLs(draw$thetaDraw[,,seq(fromdraw,R)],
-              draw$tauDraw[,,seq(fromdraw,R)],
-              draw$tau_pr_draw[,seq(fromdraw,R)], 
+      ddsrprLLs(th,
+              tau,
+              draw$tau_pr_draw[,seq(fromdraw,R),drop=FALSE], 
               dat$XX,
               dat$PP,
               dat$AA, 
-              attributes(dat)$Af%>%as.matrix(), 
+              Af_mat, 
               dat$nalts, 
               dat$ntasks, 
               dat$xfr-1, dat$xto-1,
               dat$lfr-1, dat$lto-1, 
               ncol(draw$MUDraw), 
-              ncol(draw$thetaDraw))
+              N_cur)
   }
   return(out) 
 }
@@ -2703,9 +2781,13 @@ dd_dem=function(dd,
   message(paste0("Using ",cores," cores"))
   
   
+  #align respondents by id and preserve input row order
+  al <- .ec_align_legacy(dd, est)
+  est <- al$est
+  
   #re-arrange data
   dat <- 
-    dd %>% 
+    al$data %>% 
     vd_long_tidy %>% vd_prepare_nox()
   
   
@@ -2739,9 +2821,9 @@ dd_dem=function(dd,
   }
   
   attributes(out)=NULL
-  #add draws to data tibble
+  #add draws to data tibble in original row order
   dd=as_tibble(dd, .name_repair = "unique")
-  dd$.demdraws<-map(out,drop)  
+  dd$.demdraws<-map(out[al$inv_order],drop)  
   
   #add attributes
   attributes(dd)$attr_names <- dd %>% colnames %>% setdiff(c("id","task","alt","x","p" )) %>% grep('^\\.', ., value = TRUE, invert = TRUE)
@@ -2794,13 +2876,16 @@ dd_dem_sr=function(dd,
   message(paste0("Using ",cores," cores"))
   
   
+  #align respondents by id and preserve input row order
+  al <- .ec_align_legacy(dd, est)
+  est <- al$est
+  
   #re-arrange data
-  dat <- 
-    dd %>% 
-    vd_long_tidy %>% vd_prepare_nox()
+  dd_tidy <- al$data %>% vd_long_tidy
+  dat <- dd_tidy %>% vd_prepare_nox()
   
   #screening-relevant data
-  dat$Af <- dd %>% vd_long_tidy %>%attributes() %>% `[[`('Af') %>% as.matrix()
+  dat$Af <- attributes(dd_tidy)$Af %>% as.matrix()
   
   if(screening_model_type=="discrete-conjunctive"){
     if(prob){
@@ -2876,9 +2961,9 @@ dd_dem_sr=function(dd,
   
   
   attributes(out)=NULL
-  #add draws to data tibble
+  #add draws to data tibble in original row order
   dd=as_tibble(dd, .name_repair = "unique")
-  dd$.demdraws<-map(out,drop)  
+  dd$.demdraws<-map(out[al$inv_order],drop)  
   
   #add attributes
   attributes(dd)$attr_names <- dd %>% colnames %>% setdiff(c("id","task","alt","x","p" )) %>% grep('^\\.', ., value = TRUE, invert = TRUE)
@@ -3569,13 +3654,16 @@ ec_screenprob_sr=function(xd,
   message(paste0("Using ",cores," cores"))
   
   
+  #align respondents by id and preserve input row order
+  al <- .ec_align_legacy(xd, est)
+  est <- al$est
+  
   #re-arrange data
-  dat <- 
-    xd %>% 
-    vd_long_tidy %>% vd_prepare_nox()
+  xd_tidy <- al$data %>% vd_long_tidy
+  dat <- xd_tidy %>% vd_prepare_nox()
   
   #screening-relevant data
-  dat$Af <- xd %>% vd_long_tidy %>%attributes() %>% `[[`('Af') %>% as.matrix()
+  dat$Af <- attributes(xd_tidy)$Af %>% as.matrix()
   
   #demand sim
   if(with_price_screening){
@@ -3613,9 +3701,9 @@ ec_screenprob_sr=function(xd,
   
   attributes(out)=NULL
   
-  #add draws to data tibble
+  #add draws to data tibble in original row order
   xd=as_tibble(xd, .name_repair = "unique")
-  xd$.screendraws<-map(out,drop)
+  xd$.screendraws<-map(out[al$inv_order],drop)
   
   #add attributes
   attributes(xd)$attr_names <- xd %>% colnames %>% setdiff(c("id","task","alt","x","p" )) %>% grep('^\\.', ., value = TRUE, invert = TRUE)
@@ -3709,6 +3797,7 @@ ec_trace_MU <- function(draws, burnin=100){
     left_join(attributes(draws)$ec_data$attributes %>%
                 select(attr_level,attribute,lvl,reference_lvl), 
               by=c('par'='attr_level')) %>%
+    dplyr::filter(draw > burnin) %>%
     ggplot(aes(x=draw, y=value)) +
     geom_line() +guides(color='none')+facet_wrap(~par,scales='free_y')
   myplot
@@ -3863,7 +3952,7 @@ vd_thin_draw=function(est,
   R = dim(est$thetaDraw)[3]
   
   #burnin
-  first_draw=floor(burnin_perc*R)
+  first_draw=max(1L, floor(burnin_perc*R))
   usableR   =length(first_draw:R)
   message("Draws post burnin: ", usableR)
   
@@ -3892,8 +3981,8 @@ vd_thin_draw=function(est,
     if(check_truncate){
       message("draws in quence: ",length(chosen_draws), " adding more")
       
-      added_draws=sample(all_draws[all_draws%in%chosen_draws],total_draws-length(chosen_draws))
-      keepdraws=c(chosen_draws,added_draws)
+      added_draws=sample(setdiff(all_draws, chosen_draws), total_draws-length(chosen_draws))
+      keepdraws=sort(c(chosen_draws,added_draws))
     } else{
       keepdraws=chosen_draws
     }
@@ -3901,24 +3990,27 @@ vd_thin_draw=function(est,
   }
   
   if(is.null(est$tauDraw)){
-    est$thetaDraw=  est$thetaDraw[,,keepdraws]
-    est$MUDraw=     est$MUDraw[keepdraws,]
-    est$SIGMADraw=  est$SIGMADraw[,,keepdraws]
+    est$thetaDraw=  est$thetaDraw[,,keepdraws,drop=FALSE]
+    est$MUDraw=     est$MUDraw[keepdraws,,drop=FALSE]
+    est$SIGMADraw=  est$SIGMADraw[,,keepdraws,drop=FALSE]
     est$loglike=    est$loglike[keepdraws,,drop=FALSE]
     est$logpost=    est$logpost[keepdraws,,drop=FALSE]
     est$reject=     est$reject[keepdraws,,drop=FALSE]
   }else{
-    est$thetaDraw=  est$thetaDraw[,,keepdraws]
-    est$MUDraw=     est$MUDraw[keepdraws,]
-    est$SIGMADraw=  est$SIGMADraw[,,keepdraws]
-    est$tauDraw=    est$tauDraw[,,keepdraws]
-    est$deltaDraw=  est$deltaDraw[keepdraws,]
+    est$thetaDraw=  est$thetaDraw[,,keepdraws,drop=FALSE]
+    est$MUDraw=     est$MUDraw[keepdraws,,drop=FALSE]
+    est$SIGMADraw=  est$SIGMADraw[,,keepdraws,drop=FALSE]
+    est$tauDraw=    est$tauDraw[,,keepdraws,drop=FALSE]
+    est$deltaDraw=  est$deltaDraw[keepdraws,,drop=FALSE]
     est$loglike=    est$loglike[keepdraws,,drop=FALSE]
     est$logpost=    est$logpost[keepdraws,,drop=FALSE]
     est$reject=     est$reject[keepdraws,,drop=FALSE]
   }
   
-  if(is.null(est$tau_pr_draw)){
+  if(!is.null(est$loglikeM)){
+    est$loglikeM = est$loglikeM[,keepdraws,drop=FALSE]
+  }
+  if(!is.null(est$tau_pr_draw)){
     est$tau_pr_draw       = est$tau_pr_draw[,keepdraws,drop=FALSE]
     est$prscreenMuSigDraw = est$prscreenMuSigDraw[keepdraws,,drop=FALSE]
   }

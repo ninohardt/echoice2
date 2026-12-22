@@ -56,6 +56,17 @@
 * Fixed `ec_demcurve()`, `ec_demcurve_inci()`, and `ec_demcurve_cond_dem()`
   grouping by the observed quantity column `x` and omitting `epsilon_not` when
   calling `dem_fun()`.
+* Fixed legacy prediction, screening-probability, and log-likelihood functions
+  (`vd_dem_vdm()`, `vd_dem_vdm_screen()`, `vd_dem_vdm_ss()`, `dd_dem()`,
+  `dd_dem_sr()`, `ec_screenprob_sr()`, `vd_LL_vdm()`, `vd_LL_vdm_screen()`,
+  `vd_LL_vdmss()`, `dd_LL()`, `dd_LL_sr()`) to match respondents by `id`
+  instead of position (erroring cleanly on unknown `id`s), preserve input row
+  order when rows are unsorted (including `epsilon_not` and `Af` alignment),
+  and retain dimensions for single-respondent or single-draw `*_LL_*` calls.
+* Fixed `vd_thin_draw()` failing to thin `tau_pr_draw` and `prscreenMuSigDraw`
+  (inverted `is.null()` check) as well as `loglikeM`, `burnin_perc = 0`, and
+  dimension dropping.
+* Fixed `ec_trace_MU()` ignoring its `burnin` argument.
 
 ## Internal improvements
 
