@@ -1463,20 +1463,6 @@ vd_est_vdm_ss = function(vd,
 # Log-Likelihoods for entire datasets -------------------------------------
 
 
-#' Log-Likelihood for compensatory volumetric demand model
-#' 
-#' 
-#' @param draw A list, 'echoice2' draws object
-#' @param vd A tibble, tidy choice data (before dummy-coding)
-#' @param fromdraw An integer, from which draw onwards to compute LL (i.e., excl. burnin)
-#' @examples
-#' data(icecream)
-#' #fit model
-#' icecream_est <- icecream %>% vd_est_vdm(R=10, keep=1, cores=2)
-#' #compute likelihood for each subject in each draw
-#' loglls<-vd_LL_vdm(icecream_est, icecream, fromdraw = 2)
-#' dim(loglls)
-#' @return N x Draws Matrix of log-Likelihood values
 # Align respondent parameters and row ordering for legacy *_dem_* / *_LL_* / ec_screenprob_sr
 .ec_align_legacy <- function(data, est, epsilon_not = NULL) {
   row_order <- order(as.integer(data$id), data$task, data$alt)
@@ -1515,6 +1501,20 @@ vd_est_vdm_ss = function(vd,
        inv_order = order(row_order), n_resp = length(data_ids))
 }
 
+#' Log-Likelihood for compensatory volumetric demand model
+#' 
+#' 
+#' @param draw A list, 'echoice2' draws object
+#' @param vd A tibble, tidy choice data (before dummy-coding)
+#' @param fromdraw An integer, from which draw onwards to compute LL (i.e., excl. burnin)
+#' @examples
+#' data(icecream)
+#' #fit model
+#' icecream_est <- icecream %>% vd_est_vdm(R=10, keep=1, cores=2)
+#' #compute likelihood for each subject in each draw
+#' loglls<-vd_LL_vdm(icecream_est, icecream, fromdraw = 2)
+#' dim(loglls)
+#' @return N x Draws Matrix of log-Likelihood values
 #' @export
 vd_LL_vdm <- function(draw, vd, fromdraw=1){
   
