@@ -664,7 +664,35 @@ test_that("Legacy prediction, likelihood, screening, thinning and trace handle i
   expect_equal(nrow(th$prscreenMuSigDraw), dim(th$thetaDraw)[3])
   expect_equal(ncol(th$loglikeM), dim(th$thetaDraw)[3])
 
-  # ec_trace_MU respects burnin
+  # ec_trace_MU respects burnin and warns (instead of erroring) on short runs
   tr <- ec_trace_MU(ev_sp, burnin = 10)
   expect_gt(min(tr$data$draw), 10)
+  expect_warning(tr_short <- ec_trace_MU(ev_sp), "showing all draws")
+  expect_equal(nrow(tr_short$data), nrow(ev_sp$MUDraw) * ncol(ev_sp$MUDraw))
+  expect_no_error(ggplot2::ggplot_build(tr_short))
+  expect_warning(tr_scr_short <- ec_trace_screen(ev_sp), "showing all draws")
+  expect_no_error(ggplot2::ggplot_build(tr_scr_short))
+
+  # 1:N positional fallback for gapped respondent ids (e.g. pizza ids 2..172)
+  ic_gap <- dplyr::mutate(ic10, id = ifelse(id == 1L, 2L, id + 2L))
+  set.seed(113)
+  ev_gap <- quiet(vd_est_vdm(ic_gap, R = 40, keep = 5, cores = 2))
+  eps_gap <- ec_gen_err_ev1(ic_gap, ev_gap)
+  p_orig <- quiet(vd_dem_vdm(ic_gap, ev_gap, epsilon_not = eps_gap, cores = 2))
+  ic_1n <- dplyr::mutate(ic_gap, id = match(id, sort(unique(id))))
+  expect_message(
+    p_1n <- { utils::capture.output(tmp <- vd_dem_vdm(ic_1n, ev_gap, epsilon_not = eps_gap, cores = 2)); tmp },
+    "by position"
+  )
+  expect_equal(p_1n$.demdraws, p_orig$.demdraws)
+  expect_error(quiet(vd_dem_vdm(dplyr::filter(ic_1n, id <= 3), ev_gap, cores = 2)), "no estimates")
+
+  # Mixed-case character alt ordering matches dplyr::arrange (C-locale radix)
+  alt_map <- c("a", "B", "c", "D", "e", "F", "g", "H", "i", "J", "k", "L")
+  icd_mc <- dplyr::mutate(icd10, alt = alt_map[alt])
+  set.seed(114)
+  o_mc <- sample(nrow(icd_mc))
+  p_mc_ord <- quiet(dd_dem(icd_mc, ed, prob = TRUE, cores = 2))
+  p_mc_shf <- quiet(dd_dem(icd_mc[o_mc, ], ed, prob = TRUE, cores = 2))
+  expect_equal(p_mc_shf$.demdraws, p_mc_ord$.demdraws[o_mc])
 })

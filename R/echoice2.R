@@ -1465,7 +1465,7 @@ vd_est_vdm_ss = function(vd,
 
 # Align respondent parameters and row ordering for legacy *_dem_* / *_LL_* / ec_screenprob_sr
 .ec_align_legacy <- function(data, est, epsilon_not = NULL) {
-  row_order <- order(as.integer(data$id), data$task, data$alt)
+  row_order <- order(as.integer(data$id), data$task, data$alt, method = "radix")
   data_sorted <- data[row_order, , drop = FALSE]
   eps_sorted <- if (!is.null(epsilon_not)) {
     if (is.matrix(epsilon_not) || is.array(epsilon_not)) {
@@ -1484,10 +1484,16 @@ vd_est_vdm_ss = function(vd,
     if (length(est_ids) == dim(est$thetaDraw)[2]) {
       pos <- match(data_ids, est_ids)
       if (anyNA(pos)) {
-        bad <- data_ids[is.na(pos)]
-        stop("Model has no estimates for respondent id(s): ",
-             paste(utils::head(bad, 5), collapse = ", "),
-             if (length(bad) > 5) ", ...", call. = FALSE)
+        if (identical(data_ids, seq_len(length(est_ids)))) {
+          message("Matching respondent ids 1:", length(est_ids),
+                  " by position to fitted respondents (use original respondent ids to silence this message).")
+          pos <- seq_len(length(est_ids))
+        } else {
+          bad <- data_ids[is.na(pos)]
+          stop("Model has no estimates for respondent id(s): ",
+               paste(utils::head(bad, 5), collapse = ", "),
+               if (length(bad) > 5) ", ...", call. = FALSE)
+        }
       }
       if (!identical(pos, seq_len(length(est_ids)))) {
         est_aligned$thetaDraw <- est$thetaDraw[, pos, , drop = FALSE]
@@ -3787,7 +3793,13 @@ ec_draws_screen <- function(draws){
 #' 
 #' @export
 ec_trace_MU <- function(draws, burnin=100){
-  
+  n_draws <- nrow(draws$MUDraw)
+  if (burnin >= n_draws) {
+    warning("burnin (", burnin, ") >= number of saved draws (", n_draws,
+            "); showing all draws.", call. = FALSE)
+    burnin <- 0
+  }
+
   myplot<-
   draws$MUDraw %>% data.frame %>% as_tibble %>%
     rlang::set_names(draws$parnames) %>% 
@@ -3824,7 +3836,13 @@ ec_trace_MU <- function(draws, burnin=100){
 #' 
 #' @export
 ec_trace_screen <- function(draws, burnin=100){
-  
+  n_draws <- nrow(draws$deltaDraw)
+  if (burnin >= n_draws) {
+    warning("burnin (", burnin, ") >= number of saved draws (", n_draws,
+            "); showing all draws.", call. = FALSE)
+    burnin <- 0
+  }
+
   myplot<-
   draws$deltaDraw %>% 
     as_tibble(.name_repair = ~make.names(seq_along(.), unique=TRUE)) %>%
